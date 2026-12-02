@@ -817,7 +817,7 @@ function makeLayer(ds, kind, skipCity) {
     visible: true,
     labelOn: false,   /* 是否在地图上显示该图层的名称注记（按图层开关，见注记下拉） */
     /* 图层级符号化（null = 跟随全局默认）：
-       site  → styleMode: 'rat' | 'single' | 'field'
+       site  → styleMode: 'single' | 'field'
        vector→ strokeColor / fillColor / lineWidth */
     styleMode: null,
     singleColor: null,
@@ -1133,6 +1133,19 @@ function siteUseBand(L) {
   return !!STATE.bandStyle;
 }
 
+/* 扇区形状（1107a）：图层级全局半径/波束角，优先于制式默认值（4G 80米/35°、5G 60米/45°）；
+   室分不用（圆固定 20/15 米）。band 模式已删，bandOverride 不再被读。 */
+function sectorShapeOf(L) {
+  var is5g = L && L.rat === '5G';
+  var r = is5g ? 60 : 80, beam = is5g ? 45 : 35;
+  var ss = L && L.sectorShape;
+  if (ss) {
+    if (isFinite(ss.r) && ss.r > 0) r = ss.r;
+    if (isFinite(ss.beam) && ss.beam > 0) beam = ss.beam;
+  }
+  return { r: r, beam: beam };
+}
+
 /* 按字段分级着色的色带（每条 7 色，分级数不足 7 时等距采样） */
 var GRADE_RAMPS = [
   { name: '红 → 绿', colors: ['#d73027', '#f46d43', '#fdae61', '#fee08b', '#d9ef8b', '#a6d96a', '#1a9850'] },
@@ -1307,7 +1320,7 @@ function buildSiteColors(L) {
       var col;
       if (k === 'indoor') col = ratColor;                       /* 室分始终跟制式色，靠形状区分 */
       else if (mode === 'rat') col = ratColor;
-      else if (mode === 'one' || mode === 'single') col = L.singleColor || 'rgba(56,132,255,0.55)';
+      else if (mode === 'one' || mode === 'single') col = L.singleColor || ratColor;   /* 1107a：默认已是 single，新鲜图层 singleColor 为空时按制式补色（4G 红/5G 蓝），不能回退写死蓝，否则 4G 图层视觉变色 */
       else if (mode === 'field') {
         col = (L.colorMap && L.colorMap[k]) ||
           ('rgba(' + SITE_PALETTE[ki % SITE_PALETTE.length].join(',') + ',0.55)');
@@ -1537,7 +1550,7 @@ var STATE = {
   crsMode: 1,             /* 默认纠偏：底图默认高德（GCJ-02），数据 WGS84 需正向转换 */
   beamW: 65,
   siteR: 34,
-  siteColor: 'rat',
+  siteColor: 'single',
   bandStyle: false,          /* 按频段样式（颜色/半径/波束角查 BAND_STYLE 表） */
   gridColorMode: 'rsrp',   /* 栅格着色：rsrp | sinr | cov（字段缺失的图层自动回退 rsrp） */
   bandFilter: new Set(),   /* 栅格图例点选过滤：空=不过滤，否则只突出集合内的档（其余压暗），可多选 */
