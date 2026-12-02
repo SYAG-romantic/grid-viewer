@@ -157,6 +157,27 @@ function rgbaToHex(s) {
   return '#888888';
 }
 
+/* 图层真实透明度：渲染层的基础不透明度 × 乘数 L.opacity。
+   栅格基础 0.9（GRID_ALPHA）、工参基础 0.7（分组色全是 rgba(...,0.7)，L.siteAlpha 即首组 alpha）、
+   边界基础 1.0（只描边不填充）。滑块显示的是透明度（1 - 真实不透明度），不是乘数；
+   乘数仍是 L.opacity（缓存里存的也是它），只在滑块处换算，渲染层不动。 */
+function layerBaseOpacity(L) {
+  if (!L) return 1;
+  if (L.kind === 'grid') return (typeof GRID_ALPHA === 'number' ? GRID_ALPHA : 0.9);
+  if (L.kind === 'site') {
+    var a = L.siteAlpha;
+    if (isFinite(a) && a > 0 && a <= 1) return a;
+    return 0.7;
+  }
+  return 1;
+}
+function layerTransparency(L, mult) {
+  var m = (mult == null ? 1 : mult);
+  var t = (1 - layerBaseOpacity(L) * m) * 100;
+  /* 滑杆步进是 5，显示值向 5 取整，避免旧缓存乘数换算出 28% 这类滑块对不上的值 */
+  return Math.max(0, Math.min(100, Math.round(t / 5) * 5));
+}
+
 function openFieldPop(L) {
   var isVec = !!(L && L.kind === 'vector' && L.polygons && L.polygons.length);
   var isSite = !!(L && L.kind === 'site' && L.ds && L.ds.columns && L.ds.columns.length);
@@ -421,8 +442,8 @@ function renderFieldPane(L, T) {
       h += '<div class="fld"><span>当前名称字段</span><div class="fld-layer">' +
         esc((isSite ? L.nameCol : L.nameField) || '自动识别') + '</div></div>';
     }
-    h += '<div class="fld"><span>不透明度 <b id="fldOpTxt">' + Math.round(T.opacity * 100) + '%</b></span>' +
-      '<input type="range" id="fldOp" min="10" max="100" step="5" value="' + Math.round(T.opacity * 100) + '"></div>';
+    h += '<div class="fld"><span>透明度 <b id="fldOpTxt">' + layerTransparency(L, T.opacity) + '%</b></span>' +
+      '<input type="range" id="fldOp" min="0" max="100" step="5" value="' + layerTransparency(L, T.opacity) + '"></div>';
     h += '<div class="fld" style="color:var(--fg3);font-size:11.5px;line-height:1.6">' +
       (isSite ? '工参图层：按扇区/圆点绘制，颜色由「符号化」页决定。'
               : (isVec ? '边界图层：场景统计的底图，样式见「边框」页。'
@@ -535,12 +556,9 @@ function renderFieldPane(L, T) {
         (_selTotal > _selDrawn ? '，只画前 ' + _selDrawn + ' 个圈' : '，各画一个圈'))
         : '未选择：选一个字段、输几个值，点「应用」后命中的要素各画一个圈') + '</div></div>';
     var _selKeys = fieldKeys(L);
-    h += '<div class="fld"><span>字段</span><div class="flt-row"><select id="selField" title="字段">' +
-      '<option value="">（选择字段）</option>';
-    for (i = 0; i < _selKeys.length; i++) {
-      h += '<option value="' + esc(_selKeys[i]) + '"' + (T.selField === _selKeys[i] ? ' selected' : '') + '>' + esc(_selKeys[i]) + '</option>';
-    }
-    h += '</select></div></div>';
+    var _selOpts = [{ v: '', t: '（选择字段）' }];
+    for (i = 0; i < _selKeys.length; i++) _selOpts.push({ v: _selKeys[i], t: _selKeys[i] });
+    h += '<div class="fld"><span>字段</span>' + fldDselHtml('selField', T.selField || '', _selOpts) + '</div>';
     h += '<div class="fld"><span>值（多个值是“或”关系）</span></div>';
     h += '<div id="selRows"></div>';
     h += '<div class="fld flt-btns"><button type="button" id="selAdd">+ 添加值</button>' +
@@ -553,8 +571,8 @@ function renderFieldPane(L, T) {
   return h;
 }
 
-/* 筛选页条件行：字段/条件下拉用原生 select（行数动态增减，原生控件最稳），
-   值输入只写临时表不重渲染（否则每敲一个字就丢焦点）；增删行与换条件才重渲染整页 */
+/* 筛选页条件行：字段/条件下拉用自定义下拉（与名称/符号化页、顶栏同款 .dsel），
+   状态存在 T.filters 行里，换条件重渲染整页时不丢；值输入只写临时表不重渲染（否则每敲一个字就丢焦点） */
 function renderFilterRows() {
   var L = FIELD_L, T = FIELD_TMP;
   var box = document.getElementById('fltRows');
@@ -565,16 +583,12 @@ function renderFilterRows() {
   for (var ri = 0; ri < rows.length; ri++) {
     var r = rows[ri];
     h += '<div class="flt-row" data-ri="' + ri + '">';
-    h += '<select data-k="field" title="字段"><option value="">（选择字段）</option>';
-    for (var ki = 0; ki < keys.length; ki++) {
-      h += '<option value="' + esc(keys[ki]) + '"' + (r.field === keys[ki] ? ' selected' : '') + '>' + esc(keys[ki]) + '</option>';
-    }
-    h += '</select>';
-    h += '<select data-k="op" title="条件">';
-    for (var oi = 0; oi < FILTER_OPS.length; oi++) {
-      h += '<option value="' + FILTER_OPS[oi].v + '"' + (r.op === FILTER_OPS[oi].v ? ' selected' : '') + '>' + FILTER_OPS[oi].t + '</option>';
-    }
-    h += '</select>';
+    var _fOpts = [{ v: '', t: '（选择字段）' }];
+    for (var ki = 0; ki < keys.length; ki++) _fOpts.push({ v: keys[ki], t: keys[ki] });
+    h += fldDselHtml('fltF' + ri, r.field || '', _fOpts);
+    var _oOpts = [];
+    for (var oi = 0; oi < FILTER_OPS.length; oi++) _oOpts.push({ v: FILTER_OPS[oi].v, t: FILTER_OPS[oi].t });
+    h += fldDselHtml('fltO' + ri, r.op || 'eq', _oOpts, 'flt-op');
     h += '<input type="text" data-k="v1" value="' + esc(r.v1 || '') + '" placeholder="值" autocomplete="off">';
     if (r.op === 'between') {
       h += '<input type="text" data-k="v2" value="' + esc(r.v2 || '') + '" placeholder="到" autocomplete="off">';
@@ -586,10 +600,8 @@ function renderFilterRows() {
     var idx = parseInt(rowEl.getAttribute('data-ri'), 10);
     var row = rows[idx];
     if (!row) return;
-    var fSel = rowEl.querySelector('[data-k="field"]');
-    if (fSel) fSel.onchange = function () { row.field = this.value; };
-    var oSel = rowEl.querySelector('[data-k="op"]');
-    if (oSel) oSel.onchange = function () { row.op = this.value; renderFieldBody(); };
+    fldDselBind('fltF' + idx, function (v) { row.field = v || ''; });
+    fldDselBind('fltO' + idx, function (v) { row.op = v; renderFieldBody(); });
     var v1 = rowEl.querySelector('[data-k="v1"]');
     if (v1) v1.oninput = function () { row.v1 = this.value; };
     var v2 = rowEl.querySelector('[data-k="v2"]');
@@ -621,12 +633,13 @@ function renderSelRows() {
   });
 }
 
-/* 属性弹窗内的自定义下拉：与顶栏 .dsel 同一套样式/交互 */
-function fldDselHtml(id, cur, options) {
+/* 属性弹窗内的自定义下拉：与顶栏 .dsel 同一套样式/交互。
+   cls：追加到 .dsel 上的类（如筛选页条件列的 flt-op，用于定宽） */
+function fldDselHtml(id, cur, options, cls) {
   var curT = '';
   for (var i = 0; i < options.length; i++) if (options[i].v === cur) curT = options[i].t;
   if (!curT && options.length) curT = options[0].t;
-  var h = '<div class="dsel" id="' + id + 'Dsel" style="width:100%">' +
+  var h = '<div class="dsel' + (cls ? ' ' + cls : '') + '" id="' + id + 'Dsel" style="width:100%">' +
     '<button type="button" class="dsel-btn" aria-haspopup="listbox" aria-expanded="false" style="width:100%">' +
     '<b id="' + id + 'Cur">' + esc(curT) + '</b>' +
     '<svg class="chev" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>' +
@@ -638,37 +651,133 @@ function fldDselHtml(id, cur, options) {
   h += '</div></div>';
   return h;
 }
+/* 属性弹窗内下拉的弹层走 portal：.ld-pane 是 overflow-y:auto，#fieldPop 有
+   backdrop-filter（会成为 fixed 定位的包含块）且 overflow:hidden，直接 absolute
+   会被内容区裁剪。打开时把 .dsel-pop 挪到 body 做 fixed 定位、跟随按钮，关闭时挪回去。
+   顶栏 .dsel 不走这里（不在 #fieldPop 内），行为不变。 */
+function fldDselCleanup() {
+  /* 弹窗重渲染/关闭时，挪到 body 的弹层已成孤儿，直接删掉（容器已重建或已关闭） */
+  Array.prototype.forEach.call(document.querySelectorAll('body > .dsel-pop.fld-moved'), function (p) {
+    if (p.parentNode) p.parentNode.removeChild(p);
+  });
+  if (fldDselBind._all) fldDselBind._all = [];
+}
 function fldDselBind(id, onPick) {
   var box = document.getElementById(id + 'Dsel');
   if (!box) return;
   var btn = box.querySelector('.dsel-btn');
   var pop = box.querySelector('.dsel-pop');
-  function close() { box.classList.remove('open'); if (btn) btn.setAttribute('aria-expanded', 'false'); }
+  var inFieldPop = !!(box.closest && box.closest('#fieldPop'));
+  var _followOn = false;
+  function placePop() {
+    if (!inFieldPop || !pop._moved) return;
+    var r = btn.getBoundingClientRect();
+    pop.style.width = Math.max(r.width, 158) + 'px';
+    var ph = pop.offsetHeight;
+    var top = r.bottom + 7, left = r.left;
+    if (top + ph > window.innerHeight - 8) top = Math.max(8, r.top - 7 - ph);
+    var pw = pop.offsetWidth;
+    if (left + pw > window.innerWidth - 8) left = Math.max(8, window.innerWidth - 8 - pw);
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+  function onScrollFollow() {
+    if (!box.classList.contains('open') || !pop._moved) { stopFollow(); return; }
+    var pane = document.querySelector('#fieldPop .ld-pane');
+    if (!pane) { close(); return; }
+    var r = btn.getBoundingClientRect();
+    var pr = pane.getBoundingClientRect();
+    /* 按钮滚出内容区可见范围就收起，否则跟随按钮走 */
+    if (r.bottom <= pr.top + 2 || r.top >= pr.bottom - 2) { close(); return; }
+    placePop();
+  }
+  function startFollow() {
+    if (_followOn || !inFieldPop) return;
+    _followOn = true;
+    window.addEventListener('scroll', onScrollFollow, true);
+    window.addEventListener('resize', onScrollFollow);
+  }
+  function stopFollow() {
+    if (!_followOn) return;
+    _followOn = false;
+    window.removeEventListener('scroll', onScrollFollow, true);
+    window.removeEventListener('resize', onScrollFollow);
+  }
+  function movePopOut() {
+    if (!inFieldPop || pop._moved) return;
+    document.body.appendChild(pop);
+    pop._moved = true;
+    pop.classList.add('fld-moved');
+    pop.style.position = 'fixed';
+    pop.style.zIndex = '80';
+    pop.style.margin = '0';
+    /* 脱离 #fieldPop 后 #fieldPop .dsel-pop 的 max-height:240px 不再命中，弹层会按
+       全高渲染（40 个选项约 1270px），placePop 只能把它顶到视口顶；内联带上限高 */
+    pop.style.maxHeight = '240px';
+    pop.style.overflowY = 'auto';
+    /* 脱离 .dsel 后 .dsel.open .dsel-pop 的显隐选择器不再命中，改内联显隐 */
+    pop.style.opacity = '1';
+    pop.style.transform = 'none';
+    pop.style.pointerEvents = 'auto';
+    placePop();
+  }
+  function movePopBack() {
+    if (!pop._moved) return;
+    pop._moved = false;
+    pop.classList.remove('fld-moved');
+    pop.style.position = ''; pop.style.left = ''; pop.style.top = '';
+    pop.style.width = ''; pop.style.zIndex = ''; pop.style.margin = '';
+    pop.style.maxHeight = ''; pop.style.overflowY = '';
+    pop.style.opacity = ''; pop.style.transform = ''; pop.style.pointerEvents = '';
+    box.appendChild(pop);
+  }
+  function close() {
+    box.classList.remove('open');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    movePopBack();
+    stopFollow();
+  }
   if (btn) btn.onclick = function (e) {
     e.stopPropagation();
-    var open = box.classList.toggle('open');
-    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    var willOpen = !box.classList.contains('open');
+    /* 先关掉属性弹窗里其它打开的下拉（顶栏 .dsel 同款互斥） */
+    (fldDselBind._all || []).forEach(function (en) { if (en.box !== box) en.close(); });
+    if (willOpen) {
+      box.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+      movePopOut();
+      startFollow();
+    } else {
+      close();
+    }
   };
   Array.prototype.forEach.call(pop.querySelectorAll('button'), function (b) {
     b.onclick = function (e) {
       e.stopPropagation();
       Array.prototype.forEach.call(pop.querySelectorAll('button'), function (x) { x.classList.toggle('on', x === b); });
+      /* 按钮文字立即跟上选中项（之前只在重渲染后才更新，名称页会滞后） */
+      var _lbl = box.querySelector('.dsel-btn b');
+      if (_lbl) {
+        var _sp = b.querySelector('span');
+        _lbl.textContent = _sp ? _sp.textContent : b.textContent;
+      }
       if (onPick) onPick(b.getAttribute('data-v'));
       close();
     };
   });
+  fldDselBind._all = fldDselBind._all || [];
+  fldDselBind._all.push({ box: box, close: close });
   /* 点弹窗外关闭：文档级监听只装一次，统一收起属性弹窗里所有打开的下拉 */
   if (!fldDselBind._doc) {
     fldDselBind._doc = true;
     document.addEventListener('click', function () {
-      Array.prototype.forEach.call(document.querySelectorAll('.fld .dsel.open'), function (b2) {
-        b2.classList.remove('open');
-      });
+      (fldDselBind._all || []).forEach(function (en) { en.close(); });
     });
   }
 }
 
 function renderFieldBody() {
+  fldDselCleanup();   /* 重渲染前先清掉挪到 body 的下拉弹层（容器要重建，孤儿弹层直接删） */
   var L = FIELD_L, T = FIELD_TMP;
   var nav = document.getElementById('fldNav');
   var body = document.getElementById('fldBody');
@@ -723,7 +832,10 @@ function bindFieldEvents() {
   };
   if ($('fldLabelOn')) $('fldLabelOn').onchange = function () { T.labelOn = this.checked; };
   if ($('fldOp')) $('fldOp').oninput = function () {
-    T.opacity = parseFloat(this.value) / 100;
+    /* 滑块是透明度：反推乘数 L.opacity = (1 - 透明度) / 基础不透明度。
+       透明度 0（完全不透明）时乘数 >1（栅格 1.11、工参 1.43），Canvas/WebGL 会 clamp 到 1 */
+    var base = layerBaseOpacity(FIELD_L);
+    T.opacity = (1 - parseFloat(this.value) / 100) / base;
     var t = $('fldOpTxt'); if (t) t.textContent = this.value + '%';
   };
   Array.prototype.forEach.call(document.querySelectorAll('#fldBody .sw'), function (el) {
@@ -751,7 +863,7 @@ function bindFieldEvents() {
   }
   if (FIELD_PAGE === 'select') {
     renderSelRows();
-    if ($('selField')) $('selField').onchange = function () { T.selField = this.value; };
+    fldDselBind('selField', function (v) { T.selField = v || ''; });
     if ($('selAdd')) $('selAdd').onclick = function () {
       (T.selValues || (T.selValues = [])).push('');
       renderFieldBody();
@@ -1020,6 +1132,7 @@ function applyFieldPop() {
 }
 
 function closeFieldPop() {
+  fldDselCleanup();
   document.getElementById('fieldMask').classList.remove('show');
   document.getElementById('fieldPop').classList.remove('show');
   FIELD_L = null;
@@ -5052,7 +5165,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1106w';
+    var workerUrl = 'worker.js?v=1106y';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
