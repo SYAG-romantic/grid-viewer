@@ -864,8 +864,9 @@ function strokeSiteHl(c, L, i, t, w, h) {
   var rp = mR * Math.abs(t[0]);   /* 与扇形绘制同尺度（CSS 像素），旧式多乘设备倍率会画大 */
   if (!(rp > 0)) rp = 40;
   if (px < -rp - 20 || py < -rp - 20 || px > w + rp + 20 || py > h + rp + 20) return;
-  c.strokeStyle = '#e74c3c';
-  c.lineWidth = 2.5;
+  /* 1106w：高亮圈加粗加深（4G 扇区同为红色，旧 2.5px 易与扇区糊在一起）；与栅格/边界高亮同一套 */
+  c.strokeStyle = '#c0392b';
+  c.lineWidth = 4;
   c.beginPath();
   if (isIndoor) {
     c.arc(px, py, rp, 0, Math.PI * 2);
@@ -905,8 +906,9 @@ function drawSelRings(c, t, w, h, box) {
       var cw = Math.max(0.8, (L.dLon || 0.0002) * DEG2MERC * Math.abs(t[0]));
       var ch = Math.max(0.8, (L.dLat || 0.00018) * DEG2MERC / cosLat * Math.abs(t[3]));
       var hw = cw * 0.5, hh = ch * 0.5;
-      c.strokeStyle = '#e74c3c';
-      c.lineWidth = 2.5;
+      /* 1106w：与搜索高亮同一套（深红、4px） */
+      c.strokeStyle = '#c0392b';
+      c.lineWidth = 4;
       c.beginPath();
       for (var k = 0; k < idx.length; k++) {
         if (_csIdx >= 0 && L.cityIdx && L.cityIdx[idx[k]] !== _csIdx) continue;
@@ -2212,8 +2214,9 @@ function drawVectorHighlight(c, L, t, box) {
     var hbb = hpg._bbox;
     if (hbb && !(hbb[2] < w0 || hbb[0] > w2 || hbb[3] < w1 || hbb[1] > w3)) {
       c.save();
-      c.strokeStyle = '#8b0000';
-      c.lineWidth = 3;
+      /* 1106w：与工参/栅格高亮同一套（深红、4px） */
+      c.strokeStyle = '#c0392b';
+      c.lineWidth = 4;
       c.beginPath();
       strokePgRings(c, hpg, t);
       c.stroke();
@@ -2225,8 +2228,9 @@ function drawVectorHighlight(c, L, t, box) {
   if (selPgs && selPgs.length && !STATE._dragging) {
     var _vcSel2 = vecCitySelOf(L);   /* 地市筛选：圈与多边形绘制同口径 */
     c.save();
-    c.strokeStyle = '#8b0000';
-    c.lineWidth = 3;
+    /* 1106w：与搜索高亮同一套（深红、4px） */
+    c.strokeStyle = '#c0392b';
+    c.lineWidth = 4;
     c.beginPath();
     for (var si = 0; si < selPgs.length; si++) {
       var spg = selPgs[si];
