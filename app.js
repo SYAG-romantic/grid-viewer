@@ -185,13 +185,19 @@ function openFieldPop(L) {
   if (!isVec && !isSite && !isGrid) { showErr('该图层暂无可设置的属性'); return; }
   FIELD_L = L;
   FIELD_TMP = {
-    styleMode: L.styleMode || 'rat',
-    single: rgbaToHex(L.singleColor || 'rgba(231,76,60,0.7)'),
+    /* 1107a：旧着色模式（rat/grade/band）已从下拉里删除，缓存里的旧值归一成 single；
+       rat 归一时按制式补单色（5G 蓝、4G 红），图层视觉不变 */
+    styleMode: (function () {
+      var _m = L.styleMode || 'single';
+      return (_m === 'rat' || _m === 'grade' || _m === 'band') ? 'single' : _m;
+    })(),
+    single: rgbaToHex(L.singleColor || (L.rat === '5G' ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)')),
     colorField: L.colorField || null,
     colorMap: L.colorMap ? JSON.parse(JSON.stringify(L.colorMap)) : {},
     stroke: rgbaToHex(L.strokeColor || '#c86bff'),
     lineWidth: L.lineWidth || 2.5,
     bandOverride: L.bandOverride ? JSON.parse(JSON.stringify(L.bandOverride)) : null,
+    sectorShape: L.sectorShape ? { r: L.sectorShape.r, beam: L.sectorShape.beam } : null,
     nameField: (isVec ? L.nameField : L.nameCol) || '',
     labelOn: !!L.labelOn,
     opacity: (L.opacity == null ? 1 : L.opacity),
@@ -466,12 +472,21 @@ function renderFieldPane(L, T) {
 
   if (FIELD_PAGE === 'style' && isSite) {
     h += '<div class="fld"><span>着色方式</span>' + fldDselHtml('fldMode', T.styleMode, [
-      { v: 'rat', t: '按制式（4G 红 / 5G 蓝）' },
       { v: 'single', t: '单色' },
-      { v: 'field', t: '按字段分类' },
-      { v: 'grade', t: '按字段分级（数值档位 + 色带）' },
-      { v: 'band', t: '按频段（可调颜色 / 半径 / 波束角）' }
+      { v: 'field', t: '按字段分类' }
     ]) + '</div>';
+    /* 扇区形状（1107a）：图层级全局半径/波束角，与着色方式平级、在其下方；只对宏站扇区有效 */
+    var _shpDef = sectorShapeOf(L);
+    var _shpCur = T.sectorShape || {};
+    var _shpR = (isFinite(_shpCur.r) && _shpCur.r > 0) ? _shpCur.r : _shpDef.r;
+    var _shpB = (isFinite(_shpCur.beam) && _shpCur.beam > 0) ? _shpCur.beam : _shpDef.beam;
+    h += '<div class="fld"><span>扇区形状</span></div>' +
+      '<div style="display:flex;gap:8px">' +
+      '<div class="fld" style="flex:1"><span>半径（米）</span>' +
+      '<input type="number" id="fldSecR" min="5" max="500" step="5" value="' + _shpR + '"></div>' +
+      '<div class="fld" style="flex:1"><span>波束角（度）</span>' +
+      '<input type="number" id="fldSecB" min="10" max="360" step="5" value="' + _shpB + '"></div></div>' +
+      '<div class="fld" style="color:var(--fg3);font-size:11.5px">只对宏站扇区有效，室分圆固定 20/15 米。</div>';
     if (T.styleMode === 'single') {
       h += '<div class="fld"><span>颜色</span><div class="fld-color">' +
         '<input type="color" id="fldColor" value="' + T.single + '">' +
@@ -485,35 +500,12 @@ function renderFieldPane(L, T) {
       }
       h += '</div></div>';
     }
-    if (T.styleMode === 'band') {
-      h += '<div class="fld" style="color:var(--fg3);font-size:11.5px">' +
-        '默认值取自频段表，改动只作用于本图层。</div>';
-      h += '<div id="fldBandList"></div>';
-    }
     if (T.styleMode === 'field') {
       var keys2 = fieldKeys(L);
       var cOpts = [{ v: '', t: '（选择字段）' }];
       for (i = 0; i < keys2.length; i++) cOpts.push({ v: keys2[i], t: keys2[i] });
       h += '<div class="fld"><span>分类字段</span>' + fldDselHtml('fldCField', T.colorField || '', cOpts) +
         '</div><div id="fldClassList"></div>';
-    }
-    if (T.styleMode === 'grade') {
-      var keys3 = fieldKeys(L).filter(function (c) { try { return colLooksNumeric(L.ds, c); } catch (e) { return false; } });
-      var gOpts = [{ v: '', t: '（选择数值字段）' }];
-      for (i = 0; i < keys3.length; i++) gOpts.push({ v: keys3[i], t: keys3[i] });
-      h += '<div class="fld"><span>分级字段（只列数值列）</span>' + fldDselHtml('fldGField', T.gradeField || '', gOpts) + '</div>';
-      h += '<div style="display:flex;gap:8px">' +
-        '<div class="fld" style="flex:1"><span>分级方法</span>' + fldDselHtml('fldGMethod', T.gradeMethod || 'equal', [
-          { v: 'equal', t: '等距（按数值范围均分）' },
-          { v: 'quantile', t: '分位数（每档数量接近）' }
-        ]) + '</div>' +
-        '<div class="fld" style="flex:0 0 104px"><span>分级数</span>' + fldDselHtml('fldGN', String(T.gradeN || 5), [
-          { v: '3', t: '3 级' }, { v: '4', t: '4 级' }, { v: '5', t: '5 级' }, { v: '6', t: '6 级' }, { v: '7', t: '7 级' }
-        ]) + '</div></div>';
-      var rOpts = [];
-      for (var ri = 0; ri < GRADE_RAMPS.length; ri++) rOpts.push({ v: String(ri), t: GRADE_RAMPS[ri].name });
-      h += '<div class="fld"><span>色带</span>' + fldDselHtml('fldGRamp', String(T.gradeRamp || 0), rOpts) + '</div>';
-      h += '<div id="fldGradeList"></div>';
     }
     return h;
   }
@@ -800,7 +792,7 @@ function renderFieldBody() {
   body.innerHTML = renderFieldPane(L, T);
   bindFieldEvents();
   if (FIELD_PAGE === 'name') updateFieldPreview();
-  if (FIELD_PAGE === 'style') { renderClassList(); renderBandList(); renderGradeList(); }
+  if (FIELD_PAGE === 'style') { renderClassList(); }
 }
 
 function bindFieldEvents() {
@@ -809,6 +801,17 @@ function bindFieldEvents() {
   if (T === null) return;
   fldDselBind('fldSel', function (v) { T.nameField = v || ''; updateFieldPreview(); });
   fldDselBind('fldMode', function (v) { T.styleMode = v; renderFieldBody(); });
+  /* 扇区形状输入（1107a）：即时写进临时表，点「应用」后生效 */
+  (function () {
+    var _sr = $('fldSecR'), _sb = $('fldSecB');
+    if (!_sr && !_sb) return;
+    function _syncSec() {
+      var _r = _sr ? parseFloat(_sr.value) : NaN, _b = _sb ? parseFloat(_sb.value) : NaN;
+      T.sectorShape = { r: isFinite(_r) ? _r : null, beam: isFinite(_b) ? _b : null };
+    }
+    if (_sr) _sr.oninput = _syncSec;
+    if (_sb) _sb.oninput = _syncSec;
+  })();
   if ($('fldColor')) $('fldColor').oninput = function () {
     T.single = this.value;
     var t = $('fldColorTxt'); if (t) t.textContent = this.value;
@@ -816,12 +819,6 @@ function bindFieldEvents() {
   fldDselBind('fldCField', function (v) {
     T.colorField = v || null; T.colorMap = {}; renderFieldBody();
   });
-  fldDselBind('fldGField', function (v) {
-    T.gradeField = v || null; T.gradeColors = null; renderFieldBody();
-  });
-  fldDselBind('fldGMethod', function (v) { T.gradeMethod = v; renderFieldBody(); });
-  fldDselBind('fldGN', function (v) { T.gradeN = parseInt(v, 10) || 5; T.gradeColors = null; renderFieldBody(); });
-  fldDselBind('fldGRamp', function (v) { T.gradeRamp = parseInt(v, 10) || 0; T.gradeColors = null; renderFieldBody(); });
   if ($('fldStroke')) $('fldStroke').oninput = function () {
     T.stroke = this.value;
     var t = $('fldStrokeTxt'); if (t) t.textContent = this.value;
@@ -845,7 +842,10 @@ function bindFieldEvents() {
     };
   });
   if ($('fldReset')) $('fldReset').onclick = function () {
-    T.styleMode = 'rat'; T.single = '#e74c3c'; T.colorField = null; T.colorMap = {};
+    T.styleMode = 'single';
+    T.single = (FIELD_L && FIELD_L.rat === '5G') ? '#3498db' : '#e74c3c';
+    T.colorField = null; T.colorMap = {};
+    T.bandOverride = null; T.sectorShape = null;
     T.stroke = '#c86bff'; T.lineWidth = 2.5; T.nameField = ''; T.labelOn = false; T.opacity = 1;
     T.gradeField = null; T.gradeMethod = 'equal'; T.gradeN = 5; T.gradeRamp = 0; T.gradeColors = null;
     renderFieldBody();
@@ -912,105 +912,6 @@ function renderClassList() {
   });
 }
 
-/* 按字段分级时的档位清单：每档一个颜色块 + 区间 + 数量，改完立即写进临时表 */
-function fmtBreak(v) {
-  return String(Math.round(v * 100) / 100);
-}
-function renderGradeList() {
-  var L = FIELD_L, T = FIELD_TMP;
-  var box = document.getElementById('fldGradeList');
-  if (!box) return;
-  if (!L || L.kind !== 'site' || T.styleMode !== 'grade' || !T.gradeField) {
-    box.innerHTML = '<div class="fld-lbl">先选一个数值字段。</div>';
-    return;
-  }
-  var n = T.gradeN || 5;
-  var br = null;
-  try { br = computeGradeBreaks(L, T.gradeField, T.gradeMethod || 'equal', n); } catch (e) { br = null; }
-  if (!br) { box.innerHTML = '<div class="fld-lbl">该字段没有足够的数值，无法分级。</div>'; return; }
-  var hexes = gradeRampColors(T.gradeRamp || 0, n);
-  if (!T.gradeColors || T.gradeColors.length !== n) {
-    T.gradeColors = hexes.map(function (hx) { return hexToRgba(hx, 0.7); });
-  }
-  var h = '<div class="fld-lbl">共 ' + br.total.toLocaleString() + ' 个数值，分 ' + n + ' 档，点色块可改</div>';
-  for (var i = 0; i < n; i++) {
-    var hex = rgbaToHex(T.gradeColors[i] || hexToRgba(hexes[i], 0.7));
-    var lo = fmtBreak(br.edges[i]), hi = fmtBreak(br.edges[i + 1]);
-    var range = (i === n - 1) ? ('[' + lo + ', ' + hi + ']') : ('[' + lo + ', ' + hi + ')');
-    h += '<div class="fld-grd"><input type="color" value="' + hex + '" data-gi="' + i + '">' +
-      '<span>' + esc(range) + '</span><em>' + br.counts[i].toLocaleString() + ' 个</em></div>';
-  }
-  box.innerHTML = h;
-  Array.prototype.forEach.call(box.querySelectorAll('input[type=color]'), function (inp) {
-    inp.oninput = function () {
-      T.gradeColors[parseInt(inp.getAttribute('data-gi'), 10)] = hexToRgba(inp.value, 0.7);
-    };
-  });
-}
-
-/* 按频段着色时的参数表：颜色 / 半径 / 波束角。默认取 BAND_STYLE 表，
-   改动只写进本图层的 bandOverride，不动全局表、不影响其它图层。 */
-function renderBandList() {
-  var L = FIELD_L, T = FIELD_TMP;
-  var box = document.getElementById('fldBandList');
-  if (!box || !L || !T) return;
-  if (L.kind !== 'site' || T.styleMode !== 'band') { box.innerHTML = ''; return; }
-  if (!L.bandCol) {
-    box.innerHTML = '<div class="fld-lbl">该图层没有频段列，无法按频段着色</div>';
-    return;
-  }
-  var keys = [], seen = {};
-  try {
-    var arr = buildBandInfo(L);
-    for (var i = 0; i < arr.length && keys.length < 40; i++) {
-      var k = arr[i];
-      if (!k || seen[k]) continue;
-      seen[k] = 1; keys.push(k);
-    }
-  } catch (e) { }
-  if (!keys.length) {
-    box.innerHTML = '<div class="fld-lbl">没有识别出可用的频段取值</div>';
-    return;
-  }
-  var defR = (L.rat === '5G') ? 60 : 80;
-  var defBeam = (L.rat === '5G') ? 45 : 35;
-  var h = '<div class="band-row band-hd"><span>频段</span><span>颜色</span><span>半径</span><span>波束</span></div>';
-  for (var j = 0; j < keys.length; j++) {
-    var k2 = keys[j];
-    var st = BAND_STYLE[k2] || null;
-    var ov = (T.bandOverride && T.bandOverride[k2]) || {};
-    var baseCol = ov.c ? ('rgb(' + ov.c + ')') : (st ? ('rgb(' + st.c + ')') : 'rgba(231,76,60,1)');
-    var rr = (ov.r != null && isFinite(ov.r)) ? ov.r : (st ? st.r : defR);
-    var bm = (ov.beam != null && isFinite(ov.beam)) ? ov.beam : (st ? st.beam : defBeam);
-    h += '<div class="band-row" data-k="' + esc(k2) + '">' +
-      '<span class="bk" title="' + esc(k2) + '">' + esc(k2) + '</span>' +
-      '<input type="color" class="bc" value="' + rgbaToHex(baseCol) + '">' +
-      '<input type="number" class="bn" min="5" max="500" step="5" value="' + rr + '">' +
-      '<input type="number" class="bn" min="10" max="360" step="5" value="' + bm + '">' +
-      '</div>';
-  }
-  box.innerHTML = h;
-  Array.prototype.forEach.call(box.querySelectorAll('.band-row[data-k]'), function (row) {
-    var kk = row.getAttribute('data-k');
-    var ci = row.querySelector('.bc');
-    var nums = row.querySelectorAll('.bn');
-    function upd() {
-      if (!T.bandOverride) T.bandOverride = {};
-      var rgba = hexToRgba(ci.value, 0.7);
-      var rgb = rgba ? rgba.replace(/^rgba\(/, '').replace(/,0\.7\)$/, '') : null;
-      var rv = parseFloat(nums[0].value), bv = parseFloat(nums[1].value);
-      T.bandOverride[kk] = {
-        c: rgb,
-        r: isFinite(rv) ? rv : null,
-        beam: isFinite(bv) ? bv : null
-      };
-    }
-    ci.oninput = upd;
-    nums[0].oninput = upd;
-    nums[1].oninput = upd;
-  });
-}
-
 /* 预览前 3 个取值：选完立刻能看出对不对，不必等导出才发现 */
 function updateFieldPreview() {
   var L = FIELD_L, T = FIELD_TMP;
@@ -1057,6 +958,7 @@ function applyFieldPop() {
     L.colorField = T.colorField || null;
     L.colorMap = T.colorMap ? JSON.parse(JSON.stringify(T.colorMap)) : null;
     L.bandOverride = T.bandOverride ? JSON.parse(JSON.stringify(T.bandOverride)) : null;
+    L.sectorShape = T.sectorShape ? { r: T.sectorShape.r, beam: T.sectorShape.beam } : null;
     L.opacity = T.opacity;
     L.gradeField = T.gradeField || null;
     L.gradeMethod = T.gradeMethod || 'equal';
@@ -2230,6 +2132,7 @@ function layerUi(L) {
     colorField: L.colorField || null, colorMap: L.colorMap || null,
     strokeColor: L.strokeColor || null, lineWidth: L.lineWidth || null,
     bandOverride: L.bandOverride || null,
+    sectorShape: L.sectorShape || null,
     opacity: (L.opacity == null ? null : L.opacity),
     gradeField: L.gradeField || null, gradeMethod: L.gradeMethod || null,
     gradeN: L.gradeN || null, gradeRamp: L.gradeRamp || null,
@@ -2253,6 +2156,13 @@ function applyLayerUi(L, ui) {
   L.strokeColor = ui.strokeColor || null;
   L.lineWidth = ui.lineWidth || null;
   L.bandOverride = ui.bandOverride || null;
+  /* 1107a：旧着色模式（rat/grade/band）已从下拉里删除，缓存里的旧值归一成 single；
+     rat 归一时按制式补单色（5G 蓝、4G 红），图层视觉不变 */
+  if (L.styleMode === 'rat' || L.styleMode === 'grade' || L.styleMode === 'band') {
+    L.styleMode = 'single';
+    if (!L.singleColor) L.singleColor = (L.rat === '5G') ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)';
+  }
+  L.sectorShape = ui.sectorShape || null;
   if (ui.opacity != null) L.opacity = ui.opacity;
   L.gradeField = ui.gradeField || null;
   L.gradeMethod = ui.gradeMethod || null;
@@ -4989,7 +4899,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1106z';
+    var workerUrl = 'worker.js?v=1107a';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
