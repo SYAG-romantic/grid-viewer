@@ -788,16 +788,16 @@ function detectRat(ds) {
 }
 
 function classifyLayer(name, columns) {
-  var lowName = String(name).toLowerCase();
-  var colNames = columns.map(function (c) { return String(c).toLowerCase(); });
+  /* 1106v：纯内容判定，不再看文件名。name 参数保留（签名/导出不动），不再使用。
+     工参唯一项是方位角列，栅格唯一项是 RSRP/SINR/采样数列；只有经纬度是点图，进工参画小点。 */
   var hasAz = !!pickColumn(columns, ALIAS.az);
   var hasRsrp = !!pickColumn(columns, ALIAS.rsrp);
+  var hasSinr = !!pickColumn(columns, ALIAS.sinr);
+  var hasCnt = !!pickColumn(columns, ALIAS.cnt);
   var hasLonLat = !!pickColumn(columns, ALIAS.lon) && !!pickColumn(columns, ALIAS.lat);
 
-  if (/工参|小区|基站|site|cell/.test(lowName) && hasLonLat) return 'site';
-  if (/栅格|众测|grid|rsrp/.test(lowName)) return 'grid';
-  if (hasRsrp) return 'grid';
   if (hasAz) return 'site';
+  if (hasRsrp || hasSinr || hasCnt) return 'grid';
   if (hasLonLat) return 'site';
   return 'unknown';
 }
