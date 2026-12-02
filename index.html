@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>图层查看</title>
 <link rel="stylesheet" href="vendor/ol.css">
-<link rel="stylesheet" href="styles.css?v=1106y">
+<link rel="stylesheet" href="styles.css?v=1106z">
 </head>
 <body>
 <div id="app" class="panelopen">
@@ -98,9 +98,6 @@
             <button id="btnFoldAll" class="lnkbtn">收起全部</button>
           </div>
 <div id="layerList" style="margin-top:4px"></div>
-          <div class="print-row">
-            <button id="btnPrint" class="pri" title="地图出图：快照 + 图例 + 比例尺 + 指北针">地图出图</button>
-          </div>
         </div>
       </details>
 
@@ -387,24 +384,6 @@
         </div>
       </div>
 
-      <div class="tgroup" id="grpSpatial">
-        <button id="btnSpatial" class="tbtn" title="空间选择：按边界">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
-               stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 3l8 5-8 5-8-5z"/>
-            <path d="M4 13l8 5 8-5"/>
-            <circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/>
-          </svg>
-          <i class="tcar"></i>
-        </button>
-        <div class="tfly" id="flySpatial">
-          <button data-tool="byscene">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M12 3l8 6-3 11H7L4 9z"/></svg>
-            <span>按边界选择</span>
-          </button>
-        </div>
-      </div>
-
       <button id="btnCoord" class="tbtn" title="经纬度拾取：在地图上点击即可读取该点经纬度">
         <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor"
              stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
@@ -468,35 +447,15 @@
     <div class="rsz rsz-sw" data-dir="sw"></div><div class="rsz rsz-se" data-dir="se"></div>
   </div>
 
-  <!-- 地图出图：预览 + 下载 / 打印 -->
-  <div id="printMask"></div>
-  <div id="printDlg">
-    <div class="pr-h"><b>地图出图</b><span id="prNote"></span><button id="prClose" title="关闭">×</button></div>
-    <div class="pr-b">
-      <div class="pr-opt">
-        <label>标题 <input type="text" id="prTitle" value="图层查看出图" autocomplete="off"></label>
-        <label class="pr-chk"><input type="checkbox" id="prLegend" checked> 图例</label>
-        <label class="pr-chk"><input type="checkbox" id="prScale" checked> 比例尺</label>
-        <label class="pr-chk"><input type="checkbox" id="prNorth" checked> 指北针</label>
-        <button id="prRefresh">重新生成预览</button>
-      </div>
-      <div class="pr-img"><img id="prImg" alt="出图预览"></div>
-    </div>
-    <div class="pr-f">
-      <span class="pr-sp"></span>
-      <button id="prDownload" class="pri">下载 PNG</button>
-      <button id="prPrint">浏览器打印</button>
-    </div>
-  </div>
 
 </div>
 
 <script src="vendor/ol.js"></script>
 <script src="vendor/xlsx.full.min.js"></script>
-<script src="data.js?v=1106y"></script>
-<script src="vector.js?v=1106y"></script>
-<script src="view.js?v=1106y"></script>
-<script src="app.js?v=1106y"></script>
+<script src="data.js?v=1106z"></script>
+<script src="vector.js?v=1106z"></script>
+<script src="view.js?v=1106z"></script>
+<script src="app.js?v=1106z"></script>
 <script>
 /* 页面版本号显示 + 版本自检：服务器上有新版本时自动刷新一次到新版，终结缓存卡旧页 */
 (function () {
