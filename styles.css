@@ -884,18 +884,21 @@ html.light #btnTheme .ic-sun{display:block}
 /* 左侧页签：回归全站列表语言——透明底、悬浮只换底色、选中是主色文字＋柔底（同 .dsel-pop button.on），不再玻璃卡片＋回弹右滑＋主色填充 */
 #fieldPop .ld-nav button{background:none;backdrop-filter:none;-webkit-backdrop-filter:none;
   border:1px solid transparent;
-  transition:background-color .15s ease, color .15s ease}
+  transition:background-color .15s ease, color .15s ease, transform .15s ease}
 #fieldPop .ld-nav button:hover{background:var(--hover);color:var(--fg);transform:none}
+/* 页签只做按压反馈（1107a）：按下收缩＋字变蓝，不做悬浮放大（满宽按钮悬浮放大会溢出 92px 窄栏） */
+#fieldPop .ld-nav button:active{transform:scale(.96);color:var(--accent)}
 #fieldPop .ld-nav button.on{background:var(--soft);border-color:transparent;color:var(--accent);font-weight:500}
-/* 底部按钮：玻璃底同 .pri 家族，但悬浮只换底色、按压只换底色，不缩放、不阴影、不改边框色、不回弹 */
+/* 底部按钮：完整按顶栏来（1107a）——悬浮放大 1.06、按下收缩 0.96、字变 accent 蓝 */
 #fieldPop .ld-foot button{background:var(--glass);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
   border:1px solid var(--line);color:var(--fg2);
-  transition:background-color .15s ease, color .15s ease}
-#fieldPop .ld-foot button:hover{color:var(--fg);background:var(--hover);transform:none;box-shadow:none;border-color:var(--line)}
-#fieldPop .ld-foot button:active{background:var(--soft);transform:none}
-#fieldPop .ld-foot button.pri{background:var(--accent);border-color:var(--accent);color:#fff}
-#fieldPop .ld-foot button.pri:hover{color:#fff;background:var(--accent);filter:brightness(1.08);transform:none;box-shadow:none}
-#fieldPop .ld-foot button.pri:active{filter:brightness(.92);transform:none}
+  transition:transform .24s cubic-bezier(.34,1.56,.64,1), background-color .15s ease, color .15s ease}
+#fieldPop .ld-foot button:hover{color:var(--fg);background:var(--hover);transform:scale(1.06);box-shadow:none;border-color:var(--line)}
+#fieldPop .ld-foot button:active{background:var(--soft);transform:scale(.96);color:var(--accent)}
+/* 应用改白底蓝字（1107a）：不再实心蓝底，按下收缩＋字变蓝；如辨识度不够可改回 */
+#fieldPop .ld-foot button.pri{background:var(--glass);border-color:var(--line);color:var(--accent);font-weight:500}
+#fieldPop .ld-foot button.pri:hover{color:var(--accent);background:var(--hover);filter:none;transform:scale(1.06);box-shadow:none}
+#fieldPop .ld-foot button.pri:active{filter:none;transform:scale(.96);color:var(--accent);background:var(--soft)}
 /* 单色页的常用色板：悬浮不再缩放，改描边主色提示 */
 #fieldPop .sw{transition:border-color .15s ease}
 #fieldPop .sw:hover{transform:none;border-color:var(--accent)}
