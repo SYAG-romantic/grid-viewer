@@ -90,8 +90,11 @@ body{font:12.5px/1.5 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:
 /* 密钥设置弹窗（浮在面板内，点击状态按钮打开） */
 #tkPop{backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);position:absolute;left:10px;right:10px;top:58px;z-index:12;
   background:var(--popbg);border:1px solid var(--popbd);border-radius:10px;
-  box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden;display:none}
-#tkPop.show{display:block;animation:tpIn .22s cubic-bezier(.34,1.2,.5,1)}
+  box-shadow:0 12px 32px rgba(0,0,0,.45);overflow:hidden;display:block;
+  opacity:0;transform:translateY(6px) scale(.97);visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
+#tkPop.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
 #tkPop .tp-h b{flex:1;font-weight:500}
 #tkPop .tk-stat{font-size:11.5px;color:var(--fg3);white-space:nowrap;max-width:180px;
   overflow:hidden;text-overflow:ellipsis}
@@ -127,6 +130,11 @@ details>summary:hover{background:var(--panel2)}
     details::details-content{transition:none}
   }
 }
+/* 导入区“说明”折叠：复用 details 语言，但切换即时、无展开动画 */
+#importHelp{border-bottom:none}
+#importHelp>summary{padding:3px 0;font-size:11.5px;font-weight:600;color:var(--fg2)}
+#importHelp>summary:before{transition:none}
+#importHelp::details-content{transition:none}
 .sec{padding:4px 14px 14px}
 
 label.row{display:flex;align-items:center;gap:7px;padding:3px 0;color:var(--fg2);cursor:pointer;font-size:12.5px}
@@ -358,11 +366,12 @@ button.tbtn .tcar{position:absolute;right:3px;bottom:3px;width:0;height:0;
   min-width:196px;max-width:270px;
   background:var(--glass);border:1px solid var(--line);border-radius:10px;
   box-shadow:0 6px 22px rgba(0,0,0,.45);overflow:hidden;
-  display:none}
-/* 用 display:none 隐藏：元素彻底脱离布局与绘制，容器尺寸变化时不可能闪现。
-   入场动画用 @keyframes（一次性），不依赖状态过渡 */
-#toolPanel.show{display:block;animation:tpIn .22s cubic-bezier(.34,1.2,.5,1)}
-@keyframes tpIn{from{opacity:0;transform:translateY(6px) scale(.97)}to{opacity:1;transform:none}}
+  display:block;
+  opacity:0;transform:translateY(6px) scale(.97);visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
+/* 开合都带过渡（与顶栏 .dsel/.tfly 同款）：visibility 延迟到淡出后才隐藏，隐藏时不挡点击 */
+#toolPanel.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
 .tp-h{display:flex;align-items:center;gap:6px;padding:7px 8px 7px 11px;
   background:var(--soft2);font-size:12.5px;border-bottom:1px solid var(--line);
   cursor:move;user-select:none;touch-action:none}
@@ -549,9 +558,11 @@ button.lvbtn:hover{color:var(--fg);background:var(--soft)}
 #popup{backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);position:absolute;z-index:9;width:auto;min-width:180px;max-width:min(380px,90vw);max-height:min(420px,75vh);
   background:var(--popbg);border:1px solid var(--popbd);border-radius:10px;
   box-shadow:0 10px 30px rgba(0,0,0,.5);overflow:hidden;
-  display:none}
-#popup.show{display:flex;flex-direction:column;animation:popIn .2s cubic-bezier(.34,1.2,.5,1)}
-@keyframes popIn{from{opacity:0;transform:translateY(5px) scale(.985)}to{opacity:1;transform:none}}
+  display:flex;flex-direction:column;
+  opacity:0;transform:translateY(5px) scale(.985);visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
+#popup.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
 
 /* 头部：标题 + 副标题（文件名）居左，关闭按钮用 margin-left:auto 钉在右上角 */
 #popup .ph{display:flex;align-items:flex-start;gap:10px;
@@ -708,15 +719,21 @@ html.light #btnTheme .ic-sun{display:block}
 #stLayerPop button{white-space:normal;text-align:left}
 
 /* 图层属性：场景名称字段设置弹窗 */
-#fieldMask{display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.3);z-index:60}
-#fieldMask.show{display:block}
+#fieldMask{display:block;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.3);z-index:60;
+  opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, visibility 0s linear .18s}
+#fieldMask.show{opacity:1;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, visibility 0s}
 /* 图层属性弹窗：左导航 + 右内容（QGIS 风格），可拖动可缩放 */
-#fieldPop{position:fixed;display:none;z-index:61;flex-direction:column;
+#fieldPop{position:fixed;display:flex;z-index:61;flex-direction:column;
   width:560px;height:420px;min-width:400px;min-height:280px;
   background:var(--popbg);border:1px solid var(--popbd);border-radius:12px;
   box-shadow:0 18px 50px rgba(0,0,0,.4);
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden}
-#fieldPop.show{display:flex;animation:tpIn .18s cubic-bezier(.34,1.2,.5,1)}
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);overflow:hidden;
+  opacity:0;transform:translateY(6px) scale(.97);visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
+#fieldPop.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
 .ld-head{display:flex;align-items:center;gap:8px;padding:9px 10px 9px 13px;flex:0 0 auto;
   border-bottom:1px solid var(--line);cursor:move;user-select:none}
 .ld-title{font-size:13px;font-weight:500;color:var(--fg);white-space:nowrap}
@@ -737,15 +754,6 @@ html.light #btnTheme .ic-sun{display:block}
 .ld-foot{flex:0 0 auto;display:flex;align-items:center;gap:7px;padding:9px 12px;
   border-top:1px solid var(--line)}
 .ld-sp{flex:1}
-/* 下拉与顶部 .dsel-btn 对齐：藏掉系统箭头，自绘 chevron，同高度同圆角同玻璃底 */
-#fieldPop select{width:100%;height:34px;font-size:12.5px;border:1px solid var(--line);border-radius:9px;
-  background-color:var(--glass);
-  background-image:url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
-  background-repeat:no-repeat;background-position:right 10px center;background-size:11px;
-  color:var(--fg);padding:0 28px 0 11px;outline:none;cursor:pointer;
-  -webkit-appearance:none;appearance:none}
-#fieldPop select:focus{border-color:var(--accent)}
-#fieldPop select option{background:var(--popbg);color:var(--fg)}
 /* 底部按钮与页面其他按钮一致 */
 .ld-foot button{padding:6px 13px;font-size:12.5px;border-radius:9px;border:1px solid var(--line);
   background:var(--glass);color:var(--fg);cursor:pointer;transition:background .15s,color .15s}
@@ -755,8 +763,7 @@ html.light #btnTheme .ic-sun{display:block}
 /* 单色页的常用色板 */
 .sw-row{display:flex;flex-wrap:wrap;gap:6px}
 .sw{width:22px;height:22px;border-radius:5px;cursor:pointer;display:inline-block;
-  border:1px solid rgba(0,0,0,.18);box-sizing:border-box;transition:transform .12s}
-.sw:hover{transform:scale(1.12)}
+  border:1px solid rgba(0,0,0,.18);box-sizing:border-box}
 .sw.on{box-shadow:0 0 0 2px var(--accent);border-color:transparent}
 #fieldPop .fld{margin:0 0 11px}
 #fieldPop .fld>span{display:block;font-size:11.5px;color:var(--fg3);margin-bottom:5px}
@@ -826,10 +833,11 @@ html.light #btnTheme .ic-sun{display:block}
 .fld-cls input[type=color]{width:24px;height:20px;padding:0;border:1px solid var(--line);
   border-radius:4px;background:none;cursor:pointer;flex:0 0 auto}
 .fld-cls span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* 筛选条件行：字段/条件/值一排，平铺无动效（与属性弹窗内其它控件同一口径） */
+/* 筛选条件行：字段/条件/值一排，平铺无动效（与属性弹窗内其它控件同一口径）。
+   字段/条件是自定义下拉 .dsel（顶栏同款），布局与旧原生 select 同宽：字段自适应、条件 84px */
 .flt-row{display:flex;gap:6px;align-items:center;margin:0 0 7px}
-.flt-row select{flex:1 1 0;min-width:0}
-.flt-row select[data-k=op]{flex:0 0 76px}
+.flt-row .dsel{flex:1 1 0;min-width:0}
+.flt-row .dsel.flt-op{flex:0 0 84px}
 .flt-row input[type=text]{flex:1 1 0;min-width:0}
 .flt-row button{flex:0 0 auto;padding:7px 9px}
 .flt-btns button{margin-right:6px}
@@ -910,14 +918,20 @@ html.light #btnTheme .ic-sun{display:block}
 .num-row button:hover{background:var(--hover)}
 .num-row button.pri:hover{background:var(--accent2)}
 /* 地图出图对话框 */
-#printMask{display:none;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.3);z-index:60}
-#printMask.show{display:block}
-#printDlg{position:fixed;display:none;z-index:61;flex-direction:column;left:50%;top:50%;
-  transform:translate(-50%,-50%);width:min(920px,92vw);height:min(780px,88vh);
+#printMask{display:block;position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(0,0,0,.3);z-index:60;
+  opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, visibility 0s linear .18s}
+#printMask.show{opacity:1;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, visibility 0s}
+#printDlg{position:fixed;display:flex;z-index:61;flex-direction:column;left:50%;top:50%;
+  transform:translate(-50%,-50%) translateY(6px) scale(.97);width:min(920px,92vw);height:min(780px,88vh);
   background:var(--popbg);border:1px solid var(--popbd);border-radius:12px;
   box-shadow:0 18px 50px rgba(0,0,0,.4);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
-  overflow:hidden}
-#printDlg.show{display:flex}
+  overflow:hidden;
+  opacity:0;visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
+#printDlg.show{opacity:1;transform:translate(-50%,-50%);visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
 .pr-h{display:flex;align-items:center;gap:8px;padding:9px 10px 9px 13px;flex:0 0 auto}
 .pr-h b{font-size:13px;font-weight:500}
 .pr-h span{flex:1;font-size:11.5px;color:var(--fg3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
