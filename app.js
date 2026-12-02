@@ -2916,7 +2916,6 @@ var TOOLS = {
   poly:    { group: 'select', label: '按多边形选择' },
   free:    { group: 'select', label: '自由手绘选择', drag: 'free' },
   radius:  { group: 'select', label: '按半径选择', drag: 'radius' },
-  byscene: { group: 'spatial', label: '按边界选择' },
   coord:   { group: 'coord',  label: '经纬度拾取', clicks: 1 }
 };
 function toolGroup(id) { return (id && TOOLS[id]) ? TOOLS[id].group : ''; }
@@ -3254,7 +3253,6 @@ function setTool(id) {
     STATE.selCircle = null; STATE.selCircleDrag = null;
     STATE.measKind = ''; STATE.lastResult = '';
   }
-  if (prev !== id) STATE.byscenePending = null;   /* 换工具即丢弃未确认的边界选择 */
   STATE.tool = id;
   if (toolGroup(id) !== 'coord') STATE.coordPick = null;   /* 换组即清掉拾取标记 */
   if (toolGroup(id) !== 'measure') { STATE.measCursor = null; }
@@ -3273,7 +3271,7 @@ function clearTool() {
   STATE.selBox = null; STATE.selDrag = null; STATE.selStats = null;
   STATE.polyPts = []; STATE.polyCursor = null; STATE.polyDone = false;
   STATE.selCircle = null; STATE.selCircleDrag = null;
-  STATE.coordPick = null; STATE.byscenePending = null;
+  STATE.coordPick = null;
   STATE.lastResult = '';
   var wrap = document.getElementById('mapwrap');
   if (wrap) wrap.classList.remove('toolmode');
@@ -3300,8 +3298,6 @@ function syncToolUI() {
   var cur = STATE.tool;
   document.getElementById('btnMeasure').classList.toggle('on', toolGroup(cur) === 'measure');
   document.getElementById('btnSelect').classList.toggle('on', toolGroup(cur) === 'select');
-  var bs = document.getElementById('btnSpatial');
-  if (bs) bs.classList.toggle('on', toolGroup(cur) === 'spatial');
   var bc = document.getElementById('btnCoord');
   if (bc) bc.classList.toggle('on', cur === 'coord');
   document.getElementById('flyMeasure').classList.remove('open');
@@ -3309,9 +3305,6 @@ function syncToolUI() {
     b.classList.toggle('on', b.getAttribute('data-tool') === cur);
   });
   Array.prototype.forEach.call(document.querySelectorAll('#flySelect button'), function (b) {
-    b.classList.toggle('on', b.getAttribute('data-tool') === cur);
-  });
-  Array.prototype.forEach.call(document.querySelectorAll('#flySpatial button'), function (b) {
     b.classList.toggle('on', b.getAttribute('data-tool') === cur);
   });
 }
@@ -3677,12 +3670,6 @@ function updateToolPanel() {
     else if (t === 'free') html = '<div class="k">按住鼠标自由画一圈，松开即完成选择。</div>';
     else if (t === 'radius') html = '<div class="k">按下作为圆心，拖动确定半径，松开完成选择。</div>';
     else html = '<div class="k">按住鼠标拖出一个矩形。</div>';
-  } else if (g === 'spatial') {
-    title = TOOLS[t].label;
-    if (t === 'byscene' && STATE.byscenePending) html = byscenePendingHtml();
-    else if (STATE.selStats) html = statTableHtml();
-    else if (t === 'byscene') html = '<div class="k">' +
-      (STATE.bysceneMsg || '点一个场景边界，选中其中的栅格并统计。') + '</div>';
   } else if (t === 'coord') {
     title = '经纬度拾取';
     html = coordHtml();
@@ -3713,8 +3700,6 @@ function updateToolPanel() {
   if (wasHidden && p.__clamp) p.__clamp();
   var cab = document.getElementById('tpCopy');
   if (cab) cab.onclick = copyCoords;
-  var byz = document.getElementById('byszGo');
-  if (byz) byz.onclick = applyByscene;
   var cg = document.getElementById('circGo');
   if (cg) cg.onclick = applyCircleRadius;
 }
@@ -4077,10 +4062,9 @@ function initTools() {
   }
   bindGroup('btnMeasure', 'grpMeasure');
   bindGroup('btnSelect', 'grpSelect');
-  bindGroup('btnSpatial', 'grpSpatial');
   document.addEventListener('click', closeFlys);
 
-  Array.prototype.forEach.call(document.querySelectorAll('#flyMeasure button,#flySelect button,#flySpatial button'), function (b) {
+  Array.prototype.forEach.call(document.querySelectorAll('#flyMeasure button,#flySelect button'), function (b) {
     b.onclick = function (e) {
       e.stopPropagation();
       closeFlys();
@@ -4304,33 +4288,6 @@ function onToolClick(t, e, p) {
     scheduleDraw();
     return;
   }
-  /* 空间选择：按边界（点边界后待确认：输外扩米数再统计） */
-  if (t === 'byscene') {
-    var hit = pickVectorAt(p[0], p[1]);
-    if (!hit) {
-      if (!STATE.byscenePending) {
-        STATE.bysceneMsg = '这一点不在任何可见边界内，换个位置点一下。';
-        updateToolPanel();
-      }
-      return;
-    }
-    STATE.bysceneMsg = null;
-    /* 换边界：先收下当前输入的米数，下次还用这个数 */
-    var _curInp = document.getElementById('byszR');
-    if (_curInp) {
-      var _curV = parseFloat(_curInp.value);
-      if (isFinite(_curV) && _curV >= 0 && _curV <= 100000) STATE.bysceneExpand = _curV;
-    }
-    var pg = hit.pg;
-    vRingsOf(pg);
-    if (typeof ST !== 'undefined') ST.selScene = -1;
-    STATE.hlPoly = { L: hit.L, pg: pg };
-    STATE.sceneName = getSceneName(pg.props || {}, hit.L) || '场景';
-    STATE.byscenePending = { L: hit.L, pg: pg };
-    updateToolPanel();
-    scheduleDraw();
-    return;
-  }
   /* 测量类 */
   if (STATE.measDone) { STATE.measPts = []; STATE.measDone = false; }
   if (!STATE.measPts.length) STATE.measKind = t;
@@ -4346,137 +4303,6 @@ function onToolClick(t, e, p) {
   updateToolPanel();
   scheduleDraw();
 }
-/* 按边界选择：只做边界命中（不弹属性弹窗），与 pickAt 里边界分支同口径：
-   可见边界层从上往下查，包围盒预筛 + even-odd 环判定 */
-function pickVectorAt(mxx, myy) {
-  /* _bbox 是 WGS84 墨卡托：先把点击点换算回 WGS84 再做包围盒预筛，环判定仍用原始点击点 */
-  var _wpt = frameMercToWgs(mxx, myy);
-  var wxx = _wpt[0], wyy = _wpt[1];
-  for (var li = layers.length - 1; li >= 0; li--) {
-    var L = layers[li];
-    if (!L.visible || !L.ok || L.kind !== 'vector' || !L.polygons) continue;
-    var pMatcher = (L.citySel && L.citySel !== '*') ? vecCityMatcher(L.polygons, L.citySel, L.cityCode) : null;
-    var pAny = false;
-    if (pMatcher) {
-      for (var pai = 0; pai < L.polygons.length; pai++) {
-        if (pMatcher(L.polygons[pai].props || {})) { pAny = true; break; }
-      }
-      if (!pAny) pMatcher = null;
-    }
-    for (var pi = 0; pi < L.polygons.length; pi++) {
-      var pg = L.polygons[pi];
-      if (pg._pass === false) continue;   /* 被筛选掉的场景点不中 */
-      if (pMatcher && !pMatcher(pg.props || {})) continue;
-      var bb = pg._bbox;
-      if (bb && (wxx < bb[0] || wxx > bb[2] || wyy < bb[1] || wyy > bb[3])) continue;
-      vRingsOf(pg);
-      if (ptInPoly(mxx, myy, pg._ringsMerc)) return { L: L, pg: pg };
-    }
-  }
-  return null;
-}
-
-/* 按边界选择待确认面板：场景名 + 外扩米数 + 统计 */
-function byscenePendingHtml() {
-  var bp = STATE.byscenePending;
-  var nm = bp ? (getSceneName(bp.pg.props || {}, bp.L) || '场景') : '场景';
-  var mv = (typeof STATE.bysceneExpand === 'number' && isFinite(STATE.bysceneExpand)) ? STATE.bysceneExpand : 500;
-  return '<div class="k">场景：' + esc(nm) + '</div>' +
-    '<div class="num-row"><span>外扩</span><input type="number" id="byszR" value="' + mv + '" min="0" max="100000" step="50">' +
-    '<span>米</span><button class="pri" id="byszGo">统计</button></div>' +
-    '<div class="k">点其它边界可换选区；0 米表示不外扩。</div>';
-}
-
-/* 单环偏置（miter-join）：d > 0 向环外侧偏，d < 0 向内侧偏；钳制过长 miter 防尖刺。
-   返回新数组，不动原环；闭合环末尾的重复首点先去掉，避免零长边。 */
-function offsetRing(pts, d) {
-  var n = pts.length;
-  if (n < 3 || !d) return pts.slice();
-  var P = pts;
-  if (n > 3 && pts[0][0] === pts[n - 1][0] && pts[0][1] === pts[n - 1][1]) { P = pts.slice(0, n - 1); n = P.length; }
-  /* 环方向：signed area > 0 为 CCW（墨卡托 y 向上）；CCW 环外侧在边方向右侧 */
-  var area2 = 0;
-  for (var ai = 0; ai < n; ai++) {
-    var aa = P[ai], bb = P[(ai + 1) % n];
-    area2 += aa[0] * bb[1] - bb[0] * aa[1];
-  }
-  var s = area2 > 0 ? 1 : -1;
-  var maxMiter = Math.abs(d) * 4;
-  var out = [];
-  for (var i = 0; i < n; i++) {
-    var p0 = P[(i + n - 1) % n], p1 = P[i], p2 = P[(i + 1) % n];
-    var e1x = p1[0] - p0[0], e1y = p1[1] - p0[1];
-    var e2x = p2[0] - p1[0], e2y = p2[1] - p1[1];
-    var l1 = Math.hypot(e1x, e1y), l2 = Math.hypot(e2x, e2y);
-    if (l1 < 1e-9 || l2 < 1e-9) continue;   /* 零长边跳过该顶点 */
-    e1x /= l1; e1y /= l1; e2x /= l2; e2y /= l2;
-    var n1x = s * e1y, n1y = -s * e1x;
-    var n2x = s * e2y, n2y = -s * e2x;
-    var mx = n1x + n2x, my = n1y + n2y;
-    var ml = Math.hypot(mx, my);
-    var ox, oy;
-    if (ml < 1e-9) {   /* 180° 折返：退回单边法线 */
-      ox = p1[0] + n1x * d; oy = p1[1] + n1y * d;
-    } else {
-      mx /= ml; my /= ml;
-      var cosHalf = mx * n1x + my * n1y;
-      var mLen = d / Math.max(cosHalf, 0.2);
-      if (Math.abs(mLen) > maxMiter) mLen = (mLen < 0 ? -1 : 1) * maxMiter;
-      ox = p1[0] + mx * mLen; oy = p1[1] + my * mLen;
-    }
-    out.push([ox, oy]);
-  }
-  return out;
-}
-
-/* 多边形外扩：外环向外扩 d，洞环向内缩 d；缩没的洞直接丢掉（洞小于外扩距就被填满）。
-   d 为墨卡托单位；0 米时调用方直接用原环，不走这里。 */
-function offsetRings(rings, d) {
-  var out = [];
-  for (var ri = 0; ri < rings.length; ri++) {
-    var r = offsetRing(rings[ri], ri === 0 ? d : -d);
-    if (r.length >= 3) out.push(r);
-  }
-  return out;
-}
-
-function applyByscene() {
-  var bp = STATE.byscenePending;
-  var inp = document.getElementById('byszR');
-  var m = inp ? parseFloat(inp.value) : NaN;
-  if (!bp || !isFinite(m) || m < 0 || m > 100000 || (m > 0 && m < 10)) { showErr('请输入 0 或 10~100000 米的外扩距离'); return; }
-  STATE.bysceneExpand = m;
-  var rings = vRingsOf(bp.pg);
-  if (!rings || !rings.length || rings[0].length < 3) { showErr('该边界没有可用几何'); return; }
-  var useRings = rings;
-  if (m > 0) {
-    /* 地面米换算成墨卡托单位：按多边形中心纬度（与按半径选择同口径） */
-    var _x0 = Infinity, _y0 = Infinity, _x1 = -Infinity, _y1 = -Infinity;
-    for (var _bi = 0; _bi < rings[0].length; _bi++) {
-      var _bp2 = rings[0][_bi];
-      if (_bp2[0] < _x0) _x0 = _bp2[0];
-      if (_bp2[0] > _x1) _x1 = _bp2[0];
-      if (_bp2[1] < _y0) _y0 = _bp2[1];
-      if (_bp2[1] > _y1) _y1 = _bp2[1];
-    }
-    var clat = mercToLonLat((_x0 + _x1) / 2, (_y0 + _y1) / 2)[1];
-    var cosLat = Math.cos(clat * Math.PI / 180);
-    if (!(cosLat > 0.05)) cosLat = 0.05;
-    useRings = offsetRings(rings, m / cosLat);
-    if (!useRings || !useRings.length || useRings[0].length < 3) { showErr('外扩失败，请换个边界或调小距离'); return; }
-  }
-  STATE.byscenePending = null;
-  /* 外扩后选区不再是原多边形：不清 hlPoly 的话，切底图重建会按原多边形重建、丢掉外扩 */
-  if (m > 0) STATE.hlPoly = null;
-  STATE.polyPts = useRings[0];
-  STATE.polyRings = useRings;
-  STATE.polyDone = true;
-  STATE.selBox = null; STATE.selCircle = null;
-  STATE.lastResult = 'select';
-  applySelection();
-  exitTool();
-}
-
 /* 按半径选择：面板里输精确半径，圆心不动、按新半径重算统计 */
 function applyCircleRadius() {
   var sc = STATE.selCircle;
@@ -4758,8 +4584,6 @@ function bindUI() {
   /* 测量 / 框选工具 */
   initTools();
 
-  /* 1106o：书签 / 鹰眼 / 属性表 / 工程 / 出图 */
-  if (typeof initGFeatures === 'function') initGFeatures();
 
   /* 数据加载 */
   $('btnDir').onclick = function () {
@@ -5165,7 +4989,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1106y';
+    var workerUrl = 'worker.js?v=1106z';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6081,233 +5905,4 @@ function stDownloadCsv(name, header, rows) {
   document.body.appendChild(a);
   a.click();
   setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-}
-
-/* ============================ 1106o：地图出图 ==================== */
-/* 合成顺序与画面一致：底图（OL）→ 栅格 GL → 站点 GL → #pts（边界/选区）→ 注记；
-   底图跨域被污染时跳过底图、只出数据层，并在预览里注明 */
-var PRINT_URL = null;
-function printNiceLen(meters) {
-  var steps = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000];
-  for (var i = 0; i < steps.length; i++) if (steps[i] >= meters * 0.4) return steps[i];
-  return steps[steps.length - 1];
-}
-function fmtScaleLen(m) {
-  return m >= 1000 ? ((m / 1000) + ' km') : (m + ' m');
-}
-function composePrint(withBase) {
-  var wrap = document.getElementById('mapwrap');
-  var W = wrap.clientWidth, H = wrap.clientHeight;
-  if (!W || !H) return null;
-  var dpr = Math.min(window.devicePixelRatio || 1, 2);
-  var out = document.createElement('canvas');
-  out.width = Math.round(W * dpr); out.height = Math.round(H * dpr);
-  var c = out.getContext('2d');
-  c.setTransform(dpr, 0, 0, dpr, 0, 0);
-  c.fillStyle = '#e8e8ec'; c.fillRect(0, 0, W, H);
-  var sources = [];
-  if (withBase) {
-    Array.prototype.forEach.call(document.querySelectorAll('#map canvas'), function (cv) { sources.push(cv); });
-  }
-  ['glpts', 'glsites', 'pts', 'labelCanvas'].forEach(function (id) {
-    var cv = document.getElementById(id);
-    if (cv) sources.push(cv);
-  });
-  for (var i = 0; i < sources.length; i++) {
-    var s = sources[i];
-    if (!s.width || !s.height) continue;
-    c.drawImage(s, 0, 0, W, H);
-  }
-  /* 标题 */
-  var title = (document.getElementById('prTitle') && document.getElementById('prTitle').value.trim()) || '图层查看出图';
-  var wantLegend = !document.getElementById('prLegend') || document.getElementById('prLegend').checked;
-  var wantScale = !document.getElementById('prScale') || document.getElementById('prScale').checked;
-  var wantNorth = !document.getElementById('prNorth') || document.getElementById('prNorth').checked;
-  c.font = '600 20px "Microsoft YaHei","PingFang SC",sans-serif';
-  var tw = c.measureText(title).width;
-  c.fillStyle = 'rgba(255,255,255,0.85)';
-  c.fillRect(14, 14, tw + 24, 34);
-  c.fillStyle = '#16161a';
-  c.fillText(title, 26, 37);
-  /* 指北针 */
-  if (wantNorth) {
-    var nx = W - 46, ny = 52;
-    c.beginPath(); c.arc(nx, ny, 22, 0, Math.PI * 2);
-    c.fillStyle = 'rgba(255,255,255,0.9)'; c.fill();
-    c.strokeStyle = 'rgba(0,0,0,0.25)'; c.lineWidth = 1; c.stroke();
-    c.beginPath(); c.moveTo(nx, ny - 14); c.lineTo(nx - 7, ny + 8); c.lineTo(nx, ny + 2); c.lineTo(nx + 7, ny + 8);
-    c.closePath(); c.fillStyle = '#d43b3b'; c.fill();
-    c.font = '600 13px sans-serif'; c.fillStyle = '#16161a'; c.textAlign = 'center';
-    c.fillText('N', nx, ny - 24);
-    c.textAlign = 'left';
-  }
-  /* 比例尺：按当前分辨率取整档 */
-  if (wantScale && map) {
-    var res = map.getView().getResolution() || 1;
-    var target = res * 120;   /* 目标约 120 像素长 */
-    var len = printNiceLen(target);
-    var px = len / res;
-    var bx = 16, by = H - 26;
-    c.fillStyle = 'rgba(255,255,255,0.9)';
-    c.fillRect(bx - 6, by - 16, px + 12, 30);
-    c.fillStyle = '#16161a';
-    c.fillRect(bx, by, px, 3);
-    c.fillRect(bx, by - 5, 2, 8); c.fillRect(bx + px - 2, by - 5, 2, 8);
-    c.font = '12px sans-serif'; c.textAlign = 'center';
-    c.fillText(fmtScaleLen(len), bx + px / 2, by - 8);
-    c.textAlign = 'left';
-  }
-  /* 图例：可见图层各一行（色块 + 名），栅格给档位色带 */
-  if (wantLegend) {
-    var rows = [];
-    for (var li = 0; li < layers.length; li++) {
-      var L = layers[li];
-      if (!L.visible || !L.ok) continue;
-      if (L.kind === 'grid') rows.push({ chip: 'ramp', L: L, name: L.name });
-      else if (L.kind === 'site') rows.push({ chip: 'sector', color: (L.rat === '5G' ? '#3498db' : '#e74c3c'), name: L.name });
-      else if (L.kind === 'vector') rows.push({ chip: 'line', color: L.strokeColor || '#c86bff', name: L.name });
-    }
-    if (rows.length) {
-      c.font = '12px "Microsoft YaHei",sans-serif';
-      var maxW = 0;
-      for (var r = 0; r < rows.length; r++) maxW = Math.max(maxW, c.measureText(rows[r].name).width);
-      var lw = Math.min(320, maxW + 56), lh = 28 + rows.length * 20;
-      var lx = W - lw - 16, ly = H - lh - 16;
-      c.fillStyle = 'rgba(255,255,255,0.92)';
-      c.fillRect(lx, ly, lw, lh);
-      c.strokeStyle = 'rgba(0,0,0,0.15)'; c.lineWidth = 1; c.strokeRect(lx, ly, lw, lh);
-      c.fillStyle = '#16161a'; c.font = '600 12px "Microsoft YaHei",sans-serif';
-      c.fillText('图例', lx + 10, ly + 18);
-      c.font = '12px "Microsoft YaHei",sans-serif';
-      for (var r2 = 0; r2 < rows.length; r2++) {
-        var yy = ly + 28 + r2 * 20 + 10;
-        var row = rows[r2];
-        if (row.chip === 'ramp') {
-          var bands = null;
-          try { bands = GRID_MODES[(row.L.bandMode || 'rsrp')].bands; } catch (e) { bands = null; }
-          if (bands && bands.length) {
-            var segW = 24 / bands.length;
-            for (var bi = 0; bi < bands.length; bi++) {
-              var rgb = bands[bi].rgb;
-              c.fillStyle = 'rgb(' + rgb[0] + ',' + rgb[1] + ',' + rgb[2] + ')';
-              c.fillRect(lx + 10 + bi * segW, yy - 8, segW + 0.5, 10);
-            }
-          } else {
-            var grad = c.createLinearGradient(lx + 10, 0, lx + 34, 0);
-            grad.addColorStop(0, '#ff0000'); grad.addColorStop(0.5, '#edf038'); grad.addColorStop(1, '#002aff');
-            c.fillStyle = grad; c.fillRect(lx + 10, yy - 8, 24, 10);
-          }
-        } else if (row.chip === 'sector') {
-          c.fillStyle = row.color;
-          c.beginPath(); c.moveTo(lx + 22, yy + 2); c.lineTo(lx + 10, yy - 8); c.lineTo(lx + 34, yy - 8); c.closePath(); c.fill();
-        } else {
-          c.strokeStyle = row.color; c.lineWidth = 2.5;
-          c.beginPath(); c.moveTo(lx + 10, yy - 3); c.lineTo(lx + 34, yy - 3); c.stroke(); c.lineWidth = 1;
-        }
-        c.fillStyle = '#3d3d47';
-        var nm = row.name;
-        if (c.measureText(nm).width > lw - 50) {
-          while (nm.length > 4 && c.measureText(nm + '…').width > lw - 50) nm = nm.slice(0, -1);
-          nm += '…';
-        }
-        c.fillText(nm, lx + 42, yy + 2);
-      }
-    }
-  }
-  /* 页脚：时间 */
-  var d = new Date();
-  var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
-  c.font = '11px sans-serif'; c.fillStyle = 'rgba(0,0,0,0.55)';
-  c.fillText(d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()), 16, H - 8);
-  return out;
-}
-function refreshPrintPreview() {
-  var note = document.getElementById('prNote');
-  var img = document.getElementById('prImg');
-  if (!img) return;
-  var cv = null, baseSkipped = false;
-  try { cv = composePrint(true); } catch (e) { cv = null; }
-  if (!cv) {
-    try { cv = composePrint(false); baseSkipped = true; } catch (e2) { cv = null; }
-  }
-  if (!cv) {
-    if (note) note.textContent = '出图失败：画布无法读取（可能被底图跨域污染）。';
-    img.removeAttribute('src');
-    return;
-  }
-  if (PRINT_URL) URL.revokeObjectURL(PRINT_URL);
-  PRINT_URL = null;
-  var url = null;
-  try {
-    url = cv.toDataURL('image/png');
-  } catch (e) {
-    try { cv = composePrint(false); baseSkipped = true; url = cv.toDataURL('image/png'); }
-    catch (e2) { url = null; }
-  }
-  if (!url) {
-    if (note) note.textContent = '出图失败：画布无法读取。';
-    img.removeAttribute('src');
-    return;
-  }
-  PRINT_URL = url;
-  img.src = url;
-  if (note) note.textContent = baseSkipped ? '底图因跨域限制未导出，只出了数据层。' : '';
-}
-function openPrintDlg() {
-  document.getElementById('printMask').classList.add('show');
-  document.getElementById('printDlg').classList.add('show');
-  refreshPrintPreview();
-}
-function closePrintDlg() {
-  document.getElementById('printMask').classList.remove('show');
-  document.getElementById('printDlg').classList.remove('show');
-}
-function downloadPrint() {
-  if (!PRINT_URL) refreshPrintPreview();
-  if (!PRINT_URL) { showErr('还没有可下载的出图'); return; }
-  var a = document.createElement('a');
-  a.href = PRINT_URL;
-  var d = new Date();
-  var p = function (n) { return (n < 10 ? '0' : '') + n; };
-  a.download = '图层查看出图_' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '_' + p(d.getHours()) + p(d.getMinutes()) + '.png';
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(function () { a.remove(); }, 500);
-}
-function printViaBrowser() {
-  if (!PRINT_URL) refreshPrintPreview();
-  if (!PRINT_URL) { showErr('还没有可打印的出图'); return; }
-  var w = window.open('', '_blank');
-  if (!w) { showErr('浏览器拦截了新窗口，请允许弹窗后重试'); return; }
-  w.document.write('<html><head><title>图层查看出图</title><style>body{margin:0}img{width:100%}</style></head>' +
-    '<body><img src="' + PRINT_URL + '" onload="window.print()"></body></html>');
-  w.document.close();
-}
-
-/* ============================ 1106o：出图接线 ==================== */
-function initGFeatures() {
-  var $g = function (id) { return document.getElementById(id); };
-  /* 出图 */
-  var bp = $g('btnPrint');
-  if (bp) bp.onclick = openPrintDlg;
-  var pc = $g('prClose');
-  if (pc) pc.onclick = closePrintDlg;
-  var pm = $g('printMask');
-  if (pm) pm.onclick = closePrintDlg;
-  var pr = $g('prRefresh');
-  if (pr) pr.onclick = refreshPrintPreview;
-  var pd = $g('prDownload');
-  if (pd) pd.onclick = downloadPrint;
-  var pp = $g('prPrint');
-  if (pp) pp.onclick = printViaBrowser;
-  ['prLegend', 'prScale', 'prNorth'].forEach(function (id) {
-    var el = $g(id);
-    if (el) el.onchange = refreshPrintPreview;
-  });
-  var pt = $g('prTitle');
-  var _ptT = null;
-  if (pt) pt.oninput = function () {
-    if (_ptT) clearTimeout(_ptT);
-    _ptT = setTimeout(refreshPrintPreview, 400);
-  };
 }
