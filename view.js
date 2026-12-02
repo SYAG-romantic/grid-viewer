@@ -847,8 +847,10 @@ function strokeSiteHl(c, L, i, t, w, h) {
   var sv = stypeArr ? stypeArr[i] : '';
   var isIndoor = typeof sv === 'string' && /室分|室内/.test(sv);
   var is5g = (L.rat === '5G');
-  var mR = isIndoor ? (is5g ? 15 : 20) : (is5g ? 60 : 80);
-  var beamHl = is5g ? 45 : 35;
+  /* 1107a：扇区形状（图层级全局值）优先于制式默认值；室分圆固定 */
+  var _shpHl = sectorShapeOf(L);
+  var mR = isIndoor ? (is5g ? 15 : 20) : _shpHl.r;
+  var beamHl = _shpHl.beam;
   if (!isIndoor && siteUseBand(L)) {
     var _bkHl = buildBandInfo(L);
     var _kHl = _bkHl && _bkHl[i] ? _bkHl[i] : null;
@@ -1769,11 +1771,13 @@ function glDrawSites(L, t, w, h, box, dpr) {
   /* 实地尺寸：宏站 80 米，室分 4G 20 米 / 5G 15 米。直接用 view 分辨率（米/像素） */
   var _res = 0;
   try { _res = map.getView().getResolution() || 0; } catch (e) {}
-  /* 4G/5G 分规格：4G 80米/35°，5G 60米/45°，室分按比例 */
+  /* 4G/5G 分规格：4G 80米/35°，5G 60米/45°，室分按比例；
+     1107a：扇区形状（图层级全局值）优先于制式默认值；室分圆固定 */
   var _is5g = (L.rat === '5G');
-  var _sectorM = _is5g ? 60 : 80;
+  var _shp = sectorShapeOf(L);
+  var _sectorM = _shp.r;
   var _dotM = _is5g ? 15 : 20;
-  var _beamW = _is5g ? 45 : 35;
+  var _beamW = _shp.beam;
   var R, dotR;
   if (_res > 0 && isFinite(_res)) {
     /* 半径必须是 CSS 像素（着色器 u_size 是 CSS 尺寸、实例坐标也是 CSS 像素）：
@@ -2269,12 +2273,13 @@ function drawSites(c, L, t, w, h, box) {
   var b0 = box[0], b1 = box[1], b2 = box[2], b3 = box[3];
   var scSel = (L.citySel !== undefined && L.citySel !== '*' && L.citySel !== 'none') ? parseInt(L.citySel, 10) : -1;
   var scIdx = (scSel >= 0 && L.cityIdx) ? L.cityIdx : null;
-  /* 实地尺寸分制式（与 WebGL 一致）：4G 80米/35°，5G 60米/45° */
-  var _is5gCv = (L.rat === '5G');
+  /* 实地尺寸分制式（与 WebGL 一致）：4G 80米/35°，5G 60米/45°；
+     1107a：扇区形状（图层级全局值）优先于制式默认值；室分圆固定 */
   var _scale = Math.abs(t0) || 0;
-  var R = (_scale > 0) ? (_is5gCv ? 60 : 80) * _scale : STATE.siteR;
+  var _shpCv = sectorShapeOf(L);
+  var R = (_scale > 0) ? _shpCv.r * _scale : STATE.siteR;
   if (R < 2) R = 2; if (R > 200) R = 200;
-  var half = (_is5gCv ? 45 : 35) * DEG * 0.5;
+  var half = _shpCv.beam * DEG * 0.5;
   var azArr = L.azCol ? L.ds.num[L.azCol] : null;
   var mx = L.mx, my = L.my;
   /* 缓存恢复时图层先入 layers、投影在 yield 后才跑，中间帧 mx/my 为空：没东西可画直接跳过，
@@ -2360,8 +2365,8 @@ function drawSites(c, L, t, w, h, box) {
     c.strokeStyle = 'rgba(0,0,0,0.5)';
     c.lineWidth = 0.6;
     idx = g.idx;
-    /* 频段模式：按组半径/波束角（R 对应制式半径，按比例换算，继承钳位） */
-    var gR = (g.rM != null) ? R * g.rM / (_is5gCv ? 60 : 80) : R;
+    /* 频段模式：按组半径/波束角（R 对应扇区形状半径，按比例换算，继承钳位） */
+    var gR = (g.rM != null) ? R * g.rM / _shpCv.r : R;
     var gHalf = (g.beam != null) ? g.beam * DEG * 0.5 : half;
     c.beginPath();
     for (k = 0; k < idx.length; k++) {
@@ -2410,10 +2415,12 @@ function pickSiteSector(L, pixel, t, res) {
      点在扇形外也会命中——频段模式下表现为点外圈粉色却选中里层小扇区 */
   var _pxPerMerc = Math.abs(t[0]) || 0;
   if (!(_pxPerMerc > 0)) _pxPerMerc = 1 / (res || 1);
-  /* 按制式分规格（与绘制一致）：4G 80米/35°，5G 60米/45° */
+  /* 按制式分规格（与绘制一致）：4G 80米/35°，5G 60米/45°；
+     1107a：扇区形状（图层级全局值）优先于制式默认值 */
   var _is5g = (L.rat === '5G');
-  var _sectorM = _is5g ? 60 : 80;
-  var _beamW = _is5g ? 45 : 35;
+  var _shpPk = sectorShapeOf(L);
+  var _sectorM = _shpPk.r;
+  var _beamW = _shpPk.beam;
   var _indoorM = _is5g ? 15 : 20;
   var Rpx = _sectorM * _pxPerMerc;
   var RpxIndoor = _indoorM * _pxPerMerc;
@@ -3530,7 +3537,7 @@ function drawLabels() {
       /* 注记锚点必须和扇区同口径：用户在图层面板调过半径就优先用覆写值 */
       var _ovL = (_bkeyL && L.bandOverride && L.bandOverride[_bkeyL]) ? L.bandOverride[_bkeyL] : null;
       var _rM = _isIndoor ? (_is5gLb ? 15 : 20)
-        : ((_ovL && isFinite(_ovL.r)) ? _ovL.r : (_bstL ? _bstL.r : (_is5gLb ? 60 : 80)));
+        : ((_ovL && isFinite(_ovL.r)) ? _ovL.r : (_bstL ? _bstL.r : sectorShapeOf(L).r));
       var _dist = _rM + (_isIndoor ? 5 : 6);
       var az = azArr ? azArr[i] : 0;
       var rad = (az || 0) * Math.PI / 180;
