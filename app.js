@@ -112,7 +112,15 @@ function renderLayerList() {
       /* 边界图层的显隐只决定画不画，与「统计用哪一层」无关，所以不再清空统计选择；
          栅格图层的显隐仍然决定统计范围（见 stCompute 里对 !g.visible 的过滤） */
     };
-    el.querySelector('[data-act="sel"]').onclick = function () { selectLayer(L); };
+    /* 1107g：整行点按选中图层（名字、meta 行、空白都算）。名字 span 上原来
+       单独的 data-act="sel" 绑定已删，统一由行级处理接管，一次点按只调一次
+       selectLayer。勾选框与图标按钮各干各的，不触发选中。 */
+    el.onclick = function (e) {
+      if (_layerRowClickSuppress && Date.now() - _layerRowClickSuppress < 500) { _layerRowClickSuppress = 0; return; }
+      _layerRowClickSuppress = 0;
+      if (e.target && e.target.closest && e.target.closest('button, input, select, a')) return;
+      selectLayer(L);
+    };
     el.querySelector('[data-act="del"]').onclick = function () { removeLayer(L); };
     el.querySelector('[data-act="fit"]').onclick = function () { fitLayer(L); };
     var _renBtn = el.querySelector('[data-act="ren"]');
@@ -167,6 +175,7 @@ function moveLayerTo(L, groupPos) {
    只在同 kind 组内移动；拖到别的组不显示落点线、松手不动。
    视觉：拖起的行描边＋加深、落点一条插入线；平面，无缩放/回弹动画。 */
 var _layerDrag = null;   /* {L, el, group, startX, startY, pid, ptype, active, target, line, timer} */
+var _layerRowClickSuppress = 0;   /* 1107g：拖动激活后松手的时间戳，紧随的 click 不选中（500ms 内有效，防孤儿标志） */
 
 function attachLayerDrag(el, L) {
   el.addEventListener('pointerdown', function (e) {
@@ -230,7 +239,12 @@ function _layerDragKey(e) {
 function _layerDragUp(e) {
   var d = _layerDrag;
   if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
-  if (d.active && d.target !== null && d.target !== undefined) moveLayerTo(d.L, d.target);
+  if (d.active) {
+    /* 1107g：拖动激活后松手，紧随的 click 不是点按，不选中。只在 pointerup
+       这里立标志（pointercancel/Esc 后没有 click，不立，免得误拦下一次点按）。 */
+    _layerRowClickSuppress = Date.now();
+    if (d.target !== null && d.target !== undefined) moveLayerTo(d.L, d.target);
+  }
   layerDragEnd(d);
 }
 
@@ -5533,7 +5547,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107f';
+    var workerUrl = 'worker.js?v=1107g';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
