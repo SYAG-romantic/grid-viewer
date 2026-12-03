@@ -677,14 +677,19 @@ function pickTextColumn(ds, keys) {
 
 function pickColumn(columns, keys) {
   var low = columns.map(function (c) { return String(c).trim().toLowerCase(); });
-  // 按 key 优先级：每个 key 先精确再模糊，避免低优先级精确抢占高优先级模糊
-  for (var i = 0; i < keys.length; i++) {
-    for (var j = 0; j < low.length; j++) {
+  /* #8：全部 key 的精确匹配先跑完，再跑模糊匹配——否则高优先级 key 的模糊匹配
+     会抢占低优先级 key 的精确匹配（mrcnt 模糊命中 mrcnt_105，盖掉「采样点数」的
+     精确命中，总数列与 105 列变成同一列、覆盖率全格 100%） */
+  var i, j;
+  for (i = 0; i < keys.length; i++) {
+    for (j = 0; j < low.length; j++) {
       if (low[j] === keys[i]) return columns[j];
     }
-    for (var j2 = 0; j2 < low.length; j2++) {
+  }
+  for (i = 0; i < keys.length; i++) {
+    for (j = 0; j < low.length; j++) {
       /* 单字符 key（x/y）只认"以它开头"的列（x坐标），避免 max/county 之类中间含字母的列被误认 */
-      if (keys[i].length >= 2 ? (low[j2].indexOf(keys[i]) >= 0) : (low[j2].indexOf(keys[i]) === 0)) return columns[j2];
+      if (keys[i].length >= 2 ? (low[j].indexOf(keys[i]) >= 0) : (low[j].indexOf(keys[i]) === 0)) return columns[j];
     }
   }
   return null;
@@ -869,9 +874,11 @@ function makeLayer(ds, kind, skipCity) {
   if (!L.lonCol || !L.latCol) {
     L.ok = false;
     L.error = '未识别到经纬度字段';
-  } else if (kind === 'grid' && !L.rsrpCol) {
+  } else if (kind === 'grid' && !L.rsrpCol && !L.sinrCol && !(L.cntCol && (L.cnt105Col || L.cnt110Col))) {
+    /* #9：只有采样数列、没有 RSRP/SINR/覆盖率门限列，成不了图；但报错要说清原因，
+       不能再顶着"未识别到 RSRP 字段"当死图层。有 SINR 或有覆盖率列的都不进这里 */
     L.ok = false;
-    L.error = '未识别到 RSRP 字段';
+    L.error = '只有采样数列，没有 RSRP / SINR / 覆盖率字段，无法成图';
   }
 
   // 城市编码（用于筛选）：数值列按原逻辑；文本列（如工参的"地市"）按字符串分组
@@ -1466,21 +1473,60 @@ function matchVecConds(pg, filters) {
   return true;
 }
 
+/* ---- 栅格行口径（面板统计 / 场景统计 / 导出共用，#4/#5/#6 统一口径） ---- */
+/* 有效着色模式：按全局选择，缺字段的图层按 RSRP→SINR→覆盖率顺序回退（#9：
+   只有 SINR / 只有覆盖率列的文件也能成图，不再全行掉档变死图层） */
+function gridModeOf(L) {
+  var want = STATE.gridColorMode;
+  var hasR = !!L.ds.num[L.rsrpCol], hasS = !!L.ds.num[L.sinrCol];
+  var hasC = !!(L.ds.num[L.cntCol] && L.ds.num[(L.rat === '5G' ? L.cnt105Col : L.cnt110Col)]);
+  if (want === 'rsrp' && hasR) return 'rsrp';
+  if (want === 'sinr' && hasS) return 'sinr';
+  if (want === 'cov' && hasC) return 'cov';
+  if (hasR) return 'rsrp';
+  if (hasS) return 'sinr';
+  if (hasC) return 'cov';
+  return want;
+}
+/* 单行在指定模式下的档位：-1 = 该模式下无有效值 */
+function gridRowBand(L, i, mode) {
+  var ds = L.ds;
+  if (mode === 'sinr') {
+    var s = ds.num[L.sinrCol];
+    return s ? bandOfSINR(s[i]) : -1;
+  }
+  if (mode === 'cov') {
+    var ca = ds.num[L.cntCol], ct = ds.num[(L.rat === '5G' ? L.cnt105Col : L.cnt110Col)];
+    if (!ca || !ct) return -1;
+    var a = ca[i], t = ct[i];
+    return (isFinite(a) && isFinite(t) && a > 0) ? bandOfCov(t * 100 / a) : -1;
+  }
+  var r = ds.num[L.rsrpCol];
+  return r ? bandOf(r[i]) : -1;
+}
+/* 单行是否带任一有效指标值（与 stCompute 的 _has 同口径）：RSRP/SINR 任一有限，
+   或采样总数与门限数同有限。面板统计的「栅格点数」与场景统计的 total 都认这一条 */
+function gridRowHas(L, i) {
+  var ds = L.ds, r = ds.num[L.rsrpCol], s = ds.num[L.sinrCol];
+  if (r && isFinite(r[i])) return true;
+  if (s && isFinite(s[i])) return true;
+  var ca = ds.num[L.cntCol], ct = ds.num[(L.rat === '5G' ? L.cnt105Col : L.cnt110Col)];
+  return !!(ca && ct && isFinite(ca[i]) && isFinite(ct[i]));
+}
+
 function rebuildBuckets(L, skipGL) {
   var ds = L.ds, n = ds.n;
-  var rsrp = ds.num[L.rsrpCol];
   var cityOk = (L.citySel !== '*' && L.cityIdx);
   var cityWant = cityOk ? parseInt(L.citySel, 10) : -1;
 
-  /* 着色模式：全局选择，字段缺失的图层自动回退 RSRP */
+  /* 着色模式：全局选择，字段缺失的图层按 RSRP→SINR→覆盖率回退（gridModeOf，#9） */
   var modeWant = STATE.gridColorMode;
-  var mode = modeWant;
+  var mode = gridModeOf(L);
+  var rsrp = (mode === 'rsrp') ? ds.num[L.rsrpCol] : null;
   var sinr = (mode === 'sinr') ? ds.num[L.sinrCol] : null;
   var cntAll = (mode === 'cov') ? ds.num[L.cntCol] : null;
   /* 覆盖率门限分制式：5G 用 cnt105，4G/未知用 cnt110 */
   var cntThr = (mode === 'cov') ? ds.num[(L.rat === '5G' ? L.cnt105Col : L.cnt110Col)] : null;
-  if (mode === 'sinr' && !sinr) mode = 'rsrp';
-  if (mode === 'cov' && (!cntAll || !cntThr)) mode = 'rsrp';
   L.bandMode = mode;
   /* 被回退过：下拉选的是 SINR，这层却按 RSRP 上色。图层条目上会标出来，
      否则同一张图上两套配色、图例只解释一套，看着像数据坏了 */
@@ -1576,6 +1622,9 @@ function lsGet(k, d) {
 }
 function lsSet(k, v) {
   try { localStorage.setItem(k, v); } catch (e) { }
+}
+function lsDel(k) {
+  try { localStorage.removeItem(k); } catch (e) { }
 }
 function loadKeys() {
   var arr = [];
