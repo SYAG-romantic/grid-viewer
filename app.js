@@ -5403,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107q';
+    var workerUrl = 'worker.js?v=1107r';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -5489,38 +5489,6 @@ async function reprojectAll() {
   if (currentSel()) { try { applySelection(); } catch (e) { } }
 }
 
-/* 图例底部读数行（1107o 独立卡片、1107p 收进图例底部一行）：经纬度跟鼠标走，对外一律 WGS84
-   （帧坐标经 mercToWgs 回算，高德下是 GCJ-02 帧、必须换算回 WGS84，绝不显示火星坐标）；
-   鼠标离开地图后保留最后一次的值；打开页面先显示地图中心＋当前级别 */
-var _crLastPx = null, _crRaf = 0;
-function _crWrite(ll, zm) {
-  var a = document.getElementById('crLL'), b = document.getElementById('crZoom');
-  if (a) a.textContent = ll[0].toFixed(6) + ', ' + ll[1].toFixed(6);
-  if (b) b.textContent = Math.round(zm) + ' 级';
-}
-function _crUpdate() {
-  _crRaf = 0;
-  if (typeof map === 'undefined' || !map) return;
-  var c = null;
-  if (_crLastPx) { try { c = map.getCoordinateFromPixel(_crLastPx); } catch (e) { c = null; } }
-  if (!c) { try { c = map.getView().getCenter(); } catch (e) { c = null; } }
-  if (!c || !isFinite(c[0]) || !isFinite(c[1])) return;
-  var zm = map.getView().getZoom();
-  if (!isFinite(zm)) return;
-  _crWrite(mercToWgs(c[0], c[1]), zm);
-}
-function _crSchedule() { if (!_crRaf) _crRaf = requestAnimationFrame(_crUpdate); }
-function initCoordReadout() {
-  if (typeof map === 'undefined' || !map) return;
-  if (!document.getElementById('crLL')) return;   /* 1107p：读数行在图例底部 #legendFoot 内 */
-  map.on('pointermove', function (evt) { _crLastPx = evt.pixel; _crSchedule(); });
-  var v = map.getView();
-  v.on('change:center', _crSchedule);
-  v.on('change:resolution', _crSchedule);
-  map.on('moveend', _crSchedule);
-  _crUpdate();
-}
-
 function boot() {
   initMap();
   bindLabelMapEvents();   /* 注记跟着地图平移/缩放刷新，必须在 initMap 之后 */
@@ -5542,8 +5510,6 @@ function boot() {
   var _vsBoot = readViewState();
   if (_vsBoot && _vsBoot.c && isFinite(_vsBoot.z)) applyMapView(_vsBoot);
   else { map.getView().setCenter(wgsMercToFrame(lonToMercX(87.6), latToMercY(43.8))); map.getView().setZoom(6); }   /* #3：默认中心是 WGS84 经纬度，高德下要换算成 GCJ 帧 */
-  initCoordReadout();   /* 1107p：读数在图例底部一行，视图就位后再初填 */
-
   if (!STATE.tk) {
     setTimeout(function () {
       var sec = document.getElementById('secTdt');
