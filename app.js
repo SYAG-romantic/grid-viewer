@@ -5392,7 +5392,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107i';
+    var workerUrl = 'worker.js?v=1107j';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6068,6 +6068,7 @@ function gcpSelectCell(val) {
   gcpRenderSug();
   gcpApplyCellSel(L);
   gcpZoomToCell(L);   /* 1107i：只在主动选小区时缩放；恢复/切层/清除不走这里 */
+  gcpRefreshSiteLink();   /* 1107j：联动工参高亮＋注记聚焦 */
   gcpRenderStats();
   gcpRenderLayers();
   gcpSyncBtn();
@@ -6080,10 +6081,90 @@ function gcpClearCell() {
   }
   var inp = document.getElementById('gcpSearch');
   if (inp) inp.value = '';
+  gcpRefreshSiteLink();   /* 1107j：清掉高亮与注记聚焦（其余栅格层若仍有选区，按它重算） */
   gcpRenderStats();
   gcpRenderLayers();
   gcpRenderSug();
   gcpSyncBtn();
+}
+/* ---- 栅格模块联动工参（1107j） ----
+   选小区后到全部工参层找同名/CGI 的行：画搜索同款高亮圈、注记只留匹配行。
+   高亮存 L.gcpHlIdx（每工参层一个行下标数组，与搜索 STATE.hlCell、选择 L.selIdx
+   分开存，清联动时只清自己的）；注记聚焦复用同一份下标，drawLabels 里判（view.js）。
+   匹配不看工参层勾选/筛选；清除/换选时按现存的全部 cellSel 重新推导（多栅格层
+   各选一小区时取并集）。刷新恢复不走这里（不高亮、不改注记）。 */
+function gcpMatchSite(val) {
+  var v = String(val == null ? '' : val).trim();
+  var out = {};
+  if (!v) return out;
+  var vl = v.toLowerCase();
+  for (var li = 0; li < layers.length; li++) {
+    var L = layers[li];
+    if (!L || !L.ok || L.kind !== 'site' || !L.ds) continue;
+    /* 按层缓存（键=选中值；索引数组引用变了说明名称列被改过重建，缓存失效重扫） */
+    if (L._gcpMatchVal === v && L._gcpMatchIdx && L._gcpMatchLc === L._lcNames && L._gcpMatchCg === L._cgiArr) {
+      out[li] = L._gcpMatchIdx; continue;
+    }
+    var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
+    var idx = [];
+    var n = L.ds.n;
+    var lc = L._lcNames || null, cg = L._cgiArr || null;
+    if (lc || cg) {
+      /* 名列用 buildNameIndex 预建的小写数组、CGI 用同批建的数组：列级直读，不逐行 ds.value */
+      for (var i = 0; i < n; i++) {
+        if (lc) {
+          var s = lc[i];
+          if (s === vl || (s && s.trim() === vl)) { idx.push(i); continue; }
+        }
+        if (cg) {
+          var c = cg[i];
+          if (c != null && String(c).trim() === v) idx.push(i);
+        }
+      }
+    } else {
+      var nmArr = null, cgArr = null;
+      try { if (L.nameCol) nmArr = L.ds.columnText(L.nameCol); } catch (e) { nmArr = null; }
+      try { if (L._cgiCol) cgArr = L.ds.columnText(L._cgiCol); } catch (e) { cgArr = null; }
+      for (var j = 0; j < n; j++) {
+        var nm = nmArr ? String(nmArr[j] == null ? '' : nmArr[j]).trim().toLowerCase() : '';
+        if (nm && nm === vl) { idx.push(j); continue; }
+        var cv = cgArr ? String(cgArr[j] == null ? '' : cgArr[j]).trim() : '';
+        if (cv && cv === v) idx.push(j);
+      }
+    }
+    L._gcpMatchVal = v; L._gcpMatchIdx = idx;
+    L._gcpMatchLc = L._lcNames; L._gcpMatchCg = L._cgiArr;
+    L._gcpMatchMs = t0 ? Math.round((performance.now() - t0) * 10) / 10 : 0;
+    out[li] = idx;
+  }
+  return out;
+}
+/* 按当前全部栅格层的 cellSel 重新推导联动状态：有选区→匹配行进 L.gcpHlIdx，
+   无选区→全清。匹配 0 行时不高亮、注记保持原样（无聚焦）。 */
+function gcpRefreshSiteLink() {
+  var sels = [];
+  for (var gi = 0; gi < layers.length; gi++) {
+    var G = layers[gi];
+    if (G && G.kind === 'grid' && G.cellSel && G.cellSel.val != null && String(G.cellSel.val) !== '') sels.push(String(G.cellSel.val));
+  }
+  for (var li = 0; li < layers.length; li++) {
+    var L = layers[li];
+    if (!L || L.kind !== 'site') continue;
+    var idx = [];
+    for (var k = 0; k < sels.length; k++) {
+      var m = gcpMatchSite(sels[k]);
+      var a = m[li];
+      if (a && a.length) idx = idx.concat(a);
+    }
+    if (idx.length > 1) {   /* 同一行被名与 CGI 各命中一次、或两个选区撞同一行时去重 */
+      var seen = {}, uq = [];
+      for (var q = 0; q < idx.length; q++) { if (!seen[idx[q]]) { seen[idx[q]] = 1; uq.push(idx[q]); } }
+      idx = uq;
+    }
+    L.gcpHlIdx = idx.length ? idx : null;
+  }
+  scheduleDraw();
+  if (typeof scheduleLabels === 'function') scheduleLabels();
 }
 function gcpSyncBtn() {
   var b = document.getElementById('gridCellBtn');
