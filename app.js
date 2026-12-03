@@ -1142,27 +1142,28 @@ function shortName(n) {
    单点换算到帧坐标。GCJ-02 偏移随地点变，角点平均的帧包围盒中心在 4km 包围盒
    上能偏 1.56 米、16km 上偏 32 米；指定中心后只剩换算往返残差（约 0.001 米）。
    不传 center 时行为与原来一字不差。 */
-function fitToBox(b, duration, heavy, center) {
+function fitToBox(b, duration, heavy, center, maxZoom) {
   if (!b) return;
+  var mz = (maxZoom === undefined) ? 17 : maxZoom;   /* 1107l：栅格模块选小区传 16，其它调用方默认 17 */
   var d = (duration === undefined) ? 350 : duration;
   if (d > 0 && heavy) d = 0;
   if (d > 0 && !center) {
-    map.getView().fit(b, { padding: [60, 60, 60, 60], maxZoom: 17, duration: d });
+    map.getView().fit(b, { padding: [60, 60, 60, 60], maxZoom: mz, duration: d });
     return;
   }
   /* OL 的 fit(duration:0) 不生效，这里改为直接定位 */
   var size = map.getSize();
   var v = map.getView();
   if (!size || !size[0]) {
-    if (center) { v.fit(b, { padding: [60, 60, 60, 60], maxZoom: 17 }); v.setCenter(center); return; }
-    v.fit(b, { padding: [60, 60, 60, 60], maxZoom: 17 }); return;
+    if (center) { v.fit(b, { padding: [60, 60, 60, 60], maxZoom: mz }); v.setCenter(center); return; }
+    v.fit(b, { padding: [60, 60, 60, 60], maxZoom: mz }); return;
   }
   var pad = 60;
   var w = Math.max(1, size[0] - pad * 2);
   var h = Math.max(1, size[1] - pad * 2);
   var res = Math.max((b[2] - b[0]) / w, (b[3] - b[1]) / h);
   /* 分辨率越小越放大：maxZoom 限制最密，minZoom 限制最疏 */
-  res = Math.max(res, v.getResolutionForZoom(17));
+  res = Math.max(res, v.getResolutionForZoom(mz));
   res = Math.min(res, v.getResolutionForZoom(1));
   var c = center || [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
   if (d > 0) {
@@ -5402,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107k';
+    var workerUrl = 'worker.js?v=1107l';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6048,7 +6049,8 @@ function gcpApplyCellSel(L) {
    高德下绝不直接拿原始墨卡托 fit（会偏 260–300 米，1106j–1106o 同类 bug）。
    1107k：多点包围盒的拟合中心不用角点平均——先在 WGS84 里取包围盒中心、单点
    换算到帧坐标再指定给 fitToBox（角点平均在 4km 包围盒上偏 1.56 米）。
-   包围盒退化（地面宽高都 < 50 米，如只有一个点）时改为以该点为中心缩放到 17 级。
+   包围盒退化（地面宽高都 < 50 米，如只有一个点）时改为以该点为中心缩放到 16 级。
+   1107l：上限与搜索下拉点击同级（16 级），不再顶到 17 级；点散的大区仍按包围盒 fit。
    只在用户主动选小区时调用（gcpSelectCell，联想点选与回车都走它）；
    面板打开/切层/刷新恢复/清除都不调。 */
 function gcpZoomToCell(L, duration) {
@@ -6062,9 +6064,9 @@ function gcpZoomToCell(L, duration) {
   if (gw < 50 && gh < 50) {
     var c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
     if (d > 0) {
-      try { map.getView().animate({ center: c, zoom: 17, duration: d }); }
-      catch (e) { map.getView().setCenter(c); map.getView().setZoom(17); }
-    } else { map.getView().setCenter(c); map.getView().setZoom(17); }
+      try { map.getView().animate({ center: c, zoom: 16, duration: d }); }
+      catch (e) { map.getView().setCenter(c); map.getView().setZoom(16); }
+    } else { map.getView().setCenter(c); map.getView().setZoom(16); }
     return;
   }
   var fb = frameBboxOf([lonToMercX(bb[0]), latToMercY(bb[1]), lonToMercX(bb[2]), latToMercY(bb[3])]);
@@ -6072,7 +6074,7 @@ function gcpZoomToCell(L, duration) {
      到帧坐标再传给 fitToBox（多点 C 上旧算法偏 1.56 米、新算法约 0.001 米；分辨率
      仍按帧包围盒大小算，全部采样点仍在视野内）。 */
   var fc = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
-  fitToBox(fb, d, L.ds.n > SITE_FAST_LIMIT, fc);
+  fitToBox(fb, d, L.ds.n > SITE_FAST_LIMIT, fc, 16);   /* 1107l：fit 上限 16（搜索下拉点击那档） */
 }
 function gcpSelectCell(val) {
   var L = gcpCurLayer();
