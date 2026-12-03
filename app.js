@@ -1611,42 +1611,71 @@ function pointInSel(x, y, sel) {
   }
   return false;
 }
-function exportSelection() {
-  var sel = currentSel();
-  if (!sel) { showErr('请先在地图上框选区域（矩形/圆形/多边形工具）'); return; }
-  var rows4g = [], rows5g = [];
-  /* 两遍：先收集各图层命中的行号，再按全部图层列的并集做表头逐行对齐——
-     只取第一个图层的表头时，后面图层列集/列序不同会整体错位 */
+/* xlsx 单 sheet 最多 1048576 行（含表头），数据行上限 1048575；超了按此拆成多个 sheet。 */
+var XLSX_MAX_ROWS = 1048576;
+/* 纯函数：把行数组按每份 maxDataRows 切块（单元测试可传小值验证）；返回每份的行数组。 */
+function splitRowsForSheets(rows, maxDataRows) {
+  var max = maxDataRows || (XLSX_MAX_ROWS - 1);
+  if (max < 1) max = 1;
+  var out = [];
+  for (var i = 0; i < rows.length; i += max) out.push(rows.slice(i, i + max));
+  return out;
+}
+/* 分 sheet 命名：第一份用原名，之后加 _2、_3……（与统计 sheet 去重口径一致）。 */
+function sheetNameFor(base, part) {
+  return part === 0 ? base : base + '_' + (part + 1);
+}
+
+/* 1107f：工参小区行收集（框选导出与边界导出共用，不再各写一套）。
+   matchFn(L, i, x, y) 返回该行要出的场景名数组（每项产一行），返回 null/[] 表示该行不导出；
+   框选导出传 [‘’]（占位，无场景列）；边界导出传落入的场景名（多场景 → 多行）。
+   cap：0 = 不限；>0 = 最多收集这么多行（框选导出沿用 5 万）。返回 {hits, unionCols, totalRows, truncated}，
+   hits 每项 {L, ds, idxs, scenes, is5g}，scenes 与 idxs 一一对应。 */
+function collectSiteExportRows(matchFn, cap) {
   var hits = [];
   var unionCols = [], seenCol = {};
-  var totalRows0 = 0;
+  var totalRows = 0, truncated = false;
   for (var li = 0; li < layers.length; li++) {
     var L = layers[li];
     if (!L.ok || !L.visible || L.kind !== 'site') continue;
+    if (!L.mx || !L.my) continue;   /* 缓存恢复窗口：mx/my 仍为 null 时跳过该层 */
     var ds = L.ds;
-    var idxs = [];
-    var hasFilter = L.filters && L.filters.length > 0;
-    for (var i = 0; i < ds.n && totalRows0 < 50000; i++) {
+    var idxs = [], scenes = [];
+    var hasFilter = rowFilterOn(L);
+    for (var i = 0; i < ds.n; i++) {
+      if (cap > 0 && totalRows >= cap) { truncated = true; break; }
       var x = L.mx[i], y = L.my[i];
       if (!isFinite(x) || !isFinite(y)) continue;
-      if (hasFilter && !matchConds(L, i)) continue;   /* #12：框选导出认筛选，筛掉的行不导出 */
-      if (!pointInSel(x, y, sel)) continue;
-      idxs.push(i);
-      totalRows0++;
+      if (hasFilter && !matchConds(L, i)) continue;   /* 框选/边界导出都认图层筛选 */
+      var sc = matchFn(L, i, x, y);
+      if (!sc || !sc.length) continue;
+      for (var k = 0; k < sc.length; k++) {
+        if (cap > 0 && totalRows >= cap) { truncated = true; break; }
+        idxs.push(i); scenes.push(sc[k]);
+        totalRows++;
+      }
+      if (cap > 0 && totalRows >= cap) { truncated = true; break; }
     }
     if (idxs.length) {
-      hits.push({ L: L, ds: ds, idxs: idxs, is5g: (L.rat === '5G') });
+      hits.push({ L: L, ds: ds, idxs: idxs, scenes: scenes, is5g: (L.rat === '5G') });
       for (var cj = 0; cj < ds.columns.length; cj++) {
         if (!seenCol[ds.columns[cj]]) { seenCol[ds.columns[cj]] = 1; unionCols.push(ds.columns[cj]); }
       }
     }
-    if (totalRows0 >= 50000) break;
+    if (cap > 0 && totalRows >= cap) { truncated = true; break; }
   }
-  var header = ['图层'].concat(unionCols);
+  return { hits: hits, unionCols: unionCols, totalRows: totalRows, truncated: truncated };
+}
+
+/* 由 hits 建 4G/5G 行数组。withScene 时表头为 ['图层','场景',...]，场景名写进第 2 列；
+   否则表头为 ['图层',...]（框选导出原样）。经纬度写数值型单元格（与原来一致）。 */
+function siteExportRows(hits, unionCols, withScene) {
+  var header = withScene ? ['图层', '场景'].concat(unionCols) : ['图层'].concat(unionCols);
+  var rows4g = [], rows5g = [];
+  var off = withScene ? 2 : 1;
   for (var hi = 0; hi < hits.length; hi++) {
     var H = hits[hi];
     var colPos = H.ds.columns.map(function (cn) { return unionCols.indexOf(cn); });
-    /* (d)：经纬度在并集表头里的位置，导出时写数值型单元格（xlsx 里能直接算距离/画散点，不再是文本） */
     var _lonPos = (H.L.lonCol != null) ? colPos[H.ds.columns.indexOf(H.L.lonCol)] : -1;
     var _latPos = (H.L.latCol != null) ? colPos[H.ds.columns.indexOf(H.L.latCol)] : -1;
     for (var ri2 = 0; ri2 < H.idxs.length; ri2++) {
@@ -1654,14 +1683,178 @@ function exportSelection() {
       var row = new Array(header.length);
       for (var fi2 = 0; fi2 < row.length; fi2++) row[fi2] = '';
       row[0] = H.L.name;
+      if (withScene) row[1] = H.scenes[ri2] || '';
       for (var cj2 = 0; cj2 < cells.length && cj2 < colPos.length; cj2++) {
-        row[1 + colPos[cj2]] = cells[cj2];
+        row[off + colPos[cj2]] = cells[cj2];
       }
-      if (_lonPos >= 0) { var _lv = parseFloat(row[1 + _lonPos]); if (isFinite(_lv)) row[1 + _lonPos] = _lv; }
-      if (_latPos >= 0) { var _tv = parseFloat(row[1 + _latPos]); if (isFinite(_tv)) row[1 + _latPos] = _tv; }
+      if (_lonPos >= 0) { var _lv = parseFloat(row[off + _lonPos]); if (isFinite(_lv)) row[off + _lonPos] = _lv; }
+      if (_latPos >= 0) { var _tv = parseFloat(row[off + _latPos]); if (isFinite(_tv)) row[off + _latPos] = _tv; }
       if (H.is5g) rows5g.push(row); else rows4g.push(row);
     }
   }
+  return { header: header, rows4g: rows4g, rows5g: rows5g };
+}
+
+/* 1107f：小区清单要写的 sheet 名（不建表，纯算，供统计 sheet 去重占位用）。 */
+function siteSheetNames(built) {
+  var names = [];
+  var n4 = splitRowsForSheets(built.rows4g, XLSX_MAX_ROWS - 1).length;
+  var n5 = splitRowsForSheets(built.rows5g, XLSX_MAX_ROWS - 1).length;
+  for (var i = 0; i < n4; i++) names.push(sheetNameFor('4G', i));
+  for (var i = 0; i < n5; i++) names.push(sheetNameFor('5G', i));
+  return names;
+}
+
+/* 1107f：把小区清单（4G/5G 行数组）按分 sheet 规则追加进工作簿，返回追加的 sheet 名。 */
+function appendSiteSheets(wb, built) {
+  var names = [];
+  var parts4 = splitRowsForSheets(built.rows4g, XLSX_MAX_ROWS - 1);
+  var parts5 = splitRowsForSheets(built.rows5g, XLSX_MAX_ROWS - 1);
+  parts4.forEach(function (part, pi) {
+    var nm = sheetNameFor('4G', pi);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([built.header].concat(part)), nm);
+    names.push(nm);
+  });
+  parts5.forEach(function (part, pi) {
+    var nm = sheetNameFor('5G', pi);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([built.header].concat(part)), nm);
+    names.push(nm);
+  });
+  return names;
+}
+
+/* 1107f：边界导出用的多边形集合（统计图层 ST.layerId，与 stExport 同层）。
+   有当前场景 → 只取该多边形；否则取全部可见多边形（与 stExport(all) 同口径：
+   地市筛选、边界层自身筛选 _pass===false 的都排除）。
+   返回 null = 没有边界图层（或未勾选）；返回 [] = 有层但当前条件下无可用多边形；
+   否则返回 [{idx, pg, name, rings, bbF}]（rings 与判定口径全是当前底图帧，bbF 是换算后的包围盒）。 */
+function boundaryExportScenes() {
+  if (!stEnsureLayer()) return null;
+  var L = layers[ST.layerId];
+  if (!L || !L.visible) return null;   /* #28：边界图层取消勾选 = 未选择边界图层 */
+  var idxs = [];
+  var cityFilter = (typeof STATE !== 'undefined' && STATE.cityFilter) ? STATE.cityFilter : '*';
+  if (STATE.sceneSel && ST.selScene >= 0) {
+    idxs.push(ST.selScene);
+  } else {
+    for (var i = 0; i < L.polygons.length; i++) idxs.push(i);
+    if (cityFilter && cityFilter !== '*' && typeof vecCityMatcher === 'function') {
+      var cm = vecCityMatcher(L.polygons, CITY_NAMES[cityFilter] || cityFilter, cityFilter);
+      if (cm) idxs = idxs.filter(function (ix) { return cm(L.polygons[ix].props || {}); });
+    }
+  }
+  var out = [];
+  for (var k = 0; k < idxs.length; k++) {
+    var pg = L.polygons[idxs[k]];
+    if (!pg || pg._pass === false) continue;
+    vRingsOf(pg);
+    if (!pg._ringsMerc || !pg._ringsMerc.length) continue;
+    var bb = pg._bbox || polyBBoxMerc(pg);
+    if (!bb) continue;
+    out.push({ idx: idxs[k], pg: pg, name: getSceneName(pg.props || {}, L) || ('场景 ' + (idxs[k] + 1)), rings: pg._ringsMerc, bbF: frameBboxOf(bb) });
+  }
+  return out;
+}
+
+/* 1107f：按多边形包围盒建网格索引（与 stCompute 的 gidx 同法），行 × 多边形不裸扫。
+   返回 matchFn(L, i, x, y)：对一点返回其落入的全部场景名（多场景 → 多行，一行一场景），
+   落在任何多边形外返回 null。判定走 stInRing（与场景统计同口径，跨环 even-odd、洞内不算）。 */
+function boundarySceneMatcher(scenes) {
+  if (!scenes.length) return function () { return null; };
+  var gx0 = Infinity, gy0 = Infinity, gx1 = -Infinity, gy1 = -Infinity;
+  scenes.forEach(function (sc) {
+    if (sc.bbF[0] < gx0) gx0 = sc.bbF[0];
+    if (sc.bbF[2] > gx1) gx1 = sc.bbF[2];
+    if (sc.bbF[1] < gy0) gy0 = sc.bbF[1];
+    if (sc.bbF[3] > gy1) gy1 = sc.bbF[3];
+  });
+  var cell = Math.max(gx1 - gx0, gy1 - gy0) / 48 || 1000;
+  var gidx = new Map();
+  scenes.forEach(function (sc, pos) {
+    var cx0 = Math.floor((sc.bbF[0] - gx0) / cell), cx1 = Math.floor((sc.bbF[2] - gx0) / cell);
+    var cy0 = Math.floor((sc.bbF[1] - gy0) / cell), cy1 = Math.floor((sc.bbF[3] - gy0) / cell);
+    for (var cx = cx0; cx <= cx1; cx++) for (var cy = cy0; cy <= cy1; cy++) {
+      var k = cx * 128 + cy;
+      var arr = gidx.get(k);
+      if (arr) arr.push(pos); else gidx.set(k, [pos]);
+    }
+  });
+  return function (L, i, x, y) {
+    if (x < gx0 || x > gx1 || y < gy0 || y > gy1) return null;
+    var cand = gidx.get(Math.floor((x - gx0) / cell) * 128 + Math.floor((y - gy0) / cell));
+    if (!cand) return null;
+    var names = [];
+    for (var ci = 0; ci < cand.length; ci++) {
+      var sc = scenes[cand[ci]];
+      if (x < sc.bbF[0] || x > sc.bbF[2] || y < sc.bbF[1] || y > sc.bbF[3]) continue;
+      if (!stInRing(x, y, sc.rings)) continue;
+      names.push(sc.name);
+    }
+    return names.length ? names : null;
+  };
+}
+
+/* 1107f：边界＋工参勾选时的导出：边界多边形内的小区清单（带场景列），4G/5G 分 sheet，无 5 万上限。
+   返回 {header, rows4g, rows5g, totalRows, sceneSingle, fileName}；无数据时内部已报错、返回 null。 */
+function exportBoundarySites() {
+  var scenes = boundaryExportScenes();
+  if (!scenes) { showErr('未选择边界图层'); return null; }
+  if (!scenes.length) { showErr('当前条件下没有可用场景'); return null; }
+  var matcher = boundarySceneMatcher(scenes);
+  var col = collectSiteExportRows(matcher, 0);
+  if (!col.totalRows) { showErr('边界内没有小区'); return null; }
+  var built = siteExportRows(col.hits, col.unionCols, true);
+  built.totalRows = col.totalRows;
+  built.sceneSingle = (scenes.length === 1) ? scenes[0].name : null;
+  var tag = built.sceneSingle ? '_' + built.sceneSingle.replace(/[\\/:*?"<>|]/g, '_') : '';
+  built.fileName = stampDate() + '_边界小区' + tag + '_' + built.totalRows + '条.xlsx';
+  return built;
+}
+
+/* 1107f：按勾选导出的分发（统计面板 #stExport 的新规则分支）。
+   withSite 时先同步收集边界内小区清单；withGrid 时走 stExport（统计范围与原来一致：
+   有当前场景只导当前，否则导全部，地市/制式筛选照常），小区清单与统计 sheet 写进同一工作簿。
+   边界内没有小区时（清单为空）不阻断统计：统计照常出，并在状态里注明。 */
+function exportByChecked(withSite, withGrid) {
+  var site = null, siteEmpty = false;
+  if (withSite) {
+    site = exportBoundarySites();
+    if (!site && !withGrid) return;   /* 只有小区清单：无数据时内部已报错，直接停 */
+    if (!site) siteEmpty = true;
+  }
+  if (withGrid) {
+    if (site && typeof XLSX === 'undefined') { showErr('xlsx 组件未加载，无法导出'); return; }
+    stExport(STATE.sceneSel && ST.selScene >= 0 ? false : true, { site: site, siteEmpty: siteEmpty });
+    return;
+  }
+  /* 只有小区清单：直接写工作簿 */
+  if (typeof XLSX === 'undefined') { showErr('xlsx 组件未加载，无法导出'); return; }
+  var wb = XLSX.utils.book_new();
+  var names = appendSiteSheets(wb, site);
+  XLSX.writeFile(wb, site.fileName);
+  var n4 = splitRowsForSheets(site.rows4g, XLSX_MAX_ROWS - 1).length;
+  var n5 = splitRowsForSheets(site.rows5g, XLSX_MAX_ROWS - 1).length;
+  var splitNote = '';
+  if (n4 > 1 || n5 > 1) {
+    var parts = [];
+    if (n4 > 1) parts.push('4G 分 ' + n4 + ' 个 sheet');
+    if (n5 > 1) parts.push('5G 分 ' + n5 + ' 个 sheet');
+    splitNote = '；' + parts.join('、');
+  }
+  showErr('已导出 ' + site.totalRows + ' 条小区（4G ' + site.rows4g.length + ' 条，5G ' + site.rows5g.length + ' 条）' + splitNote);
+}
+
+function exportSelection() {
+  var sel = currentSel();
+  if (!sel) { showErr('请先在地图上框选区域（矩形/圆形/多边形工具）'); return; }
+  /* 1107f：行收集与成表走共享核心（collectSiteExportRows / siteExportRows），
+     5 万条上限、文件名、提示文案与原来一字不差。 */
+  var col = collectSiteExportRows(function (L, i, x, y) {
+    return pointInSel(x, y, sel) ? [''] : null;
+  }, 50000);
+  var built = siteExportRows(col.hits, col.unionCols, false);
+  var rows4g = built.rows4g, rows5g = built.rows5g;
+  var header = built.header;
   var totalRows = rows4g.length + rows5g.length;
   if (!totalRows) { showErr('选区内没有小区'); return; }
   // 导出 xlsx：4G 和 5G 分两个 sheet
@@ -1675,7 +1868,7 @@ function exportSelection() {
     var ws5 = XLSX.utils.aoa_to_sheet([header].concat(rows5g));
     XLSX.utils.book_append_sheet(wb, ws5, '5G');
   }
-  var _trunc = totalRows0 >= 50000;
+  var _trunc = col.truncated;
   XLSX.writeFile(wb, stampDate() + '_' + (_trunc ? '框选小区_前5万条.xlsx' : '框选小区_' + totalRows + '条.xlsx'));
   showErr('已导出 ' + totalRows + ' 条小区（4G ' + rows4g.length + ' 条，5G ' + rows5g.length + ' 条）' + (_trunc ? '；已达 5 万条上限，仅导出前 5 万条' : ''));
 }
@@ -5340,7 +5533,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107e';
+    var workerUrl = 'worker.js?v=1107f';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -5668,7 +5861,24 @@ function initStatsPanel() {
   };
   document.getElementById('stClear').onclick = function () { stDoClear(false); };
   document.getElementById('stExport').onclick = function () {
-    /* 统一导出分发：① 统计查中的场景 → 该场景栅格统计；② 地图上有手动框选 → 选区内小区清单；③ 都没有 → 统计图层全部场景栅格统计 */
+    /* 1107f：导出按勾选走路——
+       ① 边界＋工参都勾选 → 边界内小区清单（带场景列）；栅格勾选 → 统计指标；
+          两者都有 → 一个工作簿多 sheet（小区清单＋统计指标）。
+       ② 新规则不适用 → 原三路：统计查中的场景 → 该场景栅格统计；
+          地图上有手动框选 → 选区内小区清单；都没有 → 统计图层全部场景栅格统计。
+       注意：新规则适用时手动框选不参与（框选导出只在新规则不适用时走原路）。 */
+    var hasB = false, hasS = false, hasG = false;
+    if (stEnsureLayer()) {
+      var _bl = layers[ST.layerId];
+      hasB = !!(_bl && _bl.visible);
+    }
+    for (var li = 0; li < layers.length; li++) {
+      var _L = layers[li];
+      if (!_L.ok || !_L.visible) continue;
+      if (_L.kind === 'site') hasS = true;
+      if (_L.kind === 'grid') hasG = true;
+    }
+    if ((hasB && hasS) || hasG) { exportByChecked(hasB && hasS, hasG); return; }
     if (STATE.sceneSel && ST.selScene >= 0) { stExport(false); return; }
     if (currentSel()) { exportSelection(); return; }
     stExport(true);
@@ -6436,7 +6646,7 @@ function showStatRanking(L, stat, note) {
   });
 }
 
-function stExport(all) {
+function stExport(all, opts) {
   if (ST.busy) return;
   var L = layers[ST.layerId];
   if (!L) {
@@ -6475,6 +6685,9 @@ function stExport(all) {
       LAST_STAT = { L: L, rows: res.stat.slice() };
       if (STATE.statLabel) scheduleLabels();
     }
+    var _site = (opts && opts.site) || null;   /* 1107f：合并导出时的小区清单（无则为 null，走原来路径） */
+    var _siteEmpty = !!(opts && opts.siteEmpty);   /* 1107f：边界内没有小区时统计照常出，只在状态里注明 */
+    var _siteNote = _site ? '；边界内小区 ' + _site.totalRows + ' 条同工作簿' : (_siteEmpty ? '；边界内没有小区' : '');
     if (res.info) {
       /* 未勾选栅格：只导出场景自身信息 */
       var IH = ['序号', '地市名', '区域场景名称', '范围', '面积(km²)'];
@@ -6484,12 +6697,14 @@ function stExport(all) {
       try {
         if (res.info.length <= 1000000 && typeof XLSX !== 'undefined') {
           var wbI = XLSX.utils.book_new();
+          if (_site) appendSiteSheets(wbI, _site);   /* 1107f：小区清单与场景信息同工作簿 */
           XLSX.utils.book_append_sheet(wbI, XLSX.utils.aoa_to_sheet([IH].concat(res.info)), '场景信息');
-          XLSX.writeFile(wbI, stampDate() + '_' + baseI + '_场景信息.xlsx');
+          XLSX.writeFile(wbI, stampDate() + '_' + baseI + (_site ? '_边界小区_场景信息.xlsx' : '_场景信息.xlsx'));
         } else {
+          if (_site) { var _wbS = XLSX.utils.book_new(); appendSiteSheets(_wbS, _site); XLSX.writeFile(_wbS, _site.fileName); }
           stDownloadCsv(stampDate() + '_' + baseI + '_场景信息.csv', IH, res.info);
         }
-        stShowStatus('已导出 ' + res.info.length + ' 个场景（仅场景信息，未勾选栅格图层）');
+        stShowStatus('已导出 ' + res.info.length + ' 个场景（仅场景信息，未勾选栅格图层）' + (_site ? '；边界内小区 ' + _site.totalRows + ' 条同工作簿' : (_siteEmpty ? '；边界内没有小区' : '')));
         setTimeout(function () { var l2 = document.getElementById('stList'); if (l2) l2.style.display = 'none'; }, 2500);
       } catch (eI) { showErr('导出失败：' + eI.message); stInfoMsg(); }
       return;
@@ -6503,7 +6718,16 @@ function stExport(all) {
               rat === '5G' ? '覆盖率≥-105dBm(%)' : '覆盖率≥-110dBm(%)'];
     }
     var sheets = (res.sheets || []).filter(function (sh) { return sh.rows && sh.rows.length; });
-    if (!sheets.length) { showErr('没有可导出的数据'); stInfoMsg(); return; }
+    if (!sheets.length) {
+      if (_site) {   /* 1107f：统计 sheet 为空但小区清单有数：只写小区工作簿 */
+        var _wb0 = XLSX.utils.book_new(); appendSiteSheets(_wb0, _site);
+        XLSX.writeFile(_wb0, _site.fileName);
+        stShowStatus('已导出边界内小区 ' + _site.totalRows + ' 条；统计 sheet 为空');
+        setTimeout(function () { var l0 = document.getElementById('stList'); if (l0) l0.style.display = 'none'; }, 2500);
+        return;
+      }
+      showErr('没有可导出的数据'); stInfoMsg(); return;
+    }
     var totalScenes = sheets[0].rows.length;
     /* F7：>100 万转 CSV 的口径是栅格点数（不是场景数——sheets[0].rows.length 只是场景数，
        多场景 × 多栅格点时早就超 100 万却还走 xlsx）；第 5 列是「栅格点数」 */
@@ -6517,6 +6741,9 @@ function stExport(all) {
     if (sheets.length === 1) base += '_' + sheets[0].name;
     /* sheet 名合法化 + 去重（Excel 上限 31 字符，禁 []:*?/\） */
     var usedNm = {};
+    if (_site) {   /* 1107f：统计 sheet 名不得撞小区 sheet 名（4G/5G…），先把小区 sheet 名占位 */
+      siteSheetNames(_site).forEach(function (nm) { usedNm[nm] = 1; });
+    }
     sheets.forEach(function (sh) {
       var nm = String(sh.name || '栅格').replace(/[\[\]\:\*\?\/\\]/g, '_').slice(0, 31) || '栅格';
       if (usedNm[nm]) { var kk = 2; while (usedNm[nm + '_' + kk]) kk++; nm = nm + '_' + kk; }
@@ -6525,11 +6752,14 @@ function stExport(all) {
     try {
       if (total <= 1000000 && typeof XLSX !== 'undefined') {
         var wb = XLSX.utils.book_new();
+        if (_site) appendSiteSheets(wb, _site);   /* 1107f：小区清单在前，统计 sheet 在后 */
         sheets.forEach(function (sh) {
           XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([stHeader(sh.rat, sh.useW)].concat(sh.rows)), sh._sheet);
         });
-        XLSX.writeFile(wb, stampDate() + '_' + base + '_场景指标.xlsx');
+        XLSX.writeFile(wb, stampDate() + '_' + base + (_site ? '_边界小区_场景指标.xlsx' : '_场景指标.xlsx'));
       } else {
+        /* 1107f：统计总点数 >100 万转 CSV 时，小区清单仍写 xlsx 另存（与原来口径一致，无法同工作簿） */
+        if (_site) { var _wbC = XLSX.utils.book_new(); appendSiteSheets(_wbC, _site); XLSX.writeFile(_wbC, _site.fileName); }
         sheets.forEach(function (sh, ri) {
           setTimeout(function () { stDownloadCsv(stampDate() + '_' + base + '_' + sh._sheet + '.csv', stHeader(sh.rat, sh.useW), sh.rows); }, ri * 400);
         });
@@ -6540,9 +6770,9 @@ function stExport(all) {
       /* 有覆盖率结果时顺势给出质差排行（点一行定位）；没有就只报导出结果 */
       if (res.stat && res.stat.length) {
         /* #24：丢弃行提示拼进排行表头（原来只在无排行分支显示，有排行时被盖住） */
-        showStatRanking(L, res.stat, '已导出 ' + totalScenes + ' 个场景 · 按覆盖率排序' + _dropTip);
+        showStatRanking(L, res.stat, '已导出 ' + totalScenes + ' 个场景 · 按覆盖率排序' + _siteNote + _dropTip);
       } else {
-        stShowStatus('已导出 ' + totalScenes + ' 个场景（' + sheets.length + ' 个图层）' + _dropTip);
+        stShowStatus('已导出 ' + totalScenes + ' 个场景（' + sheets.length + ' 个图层）' + _siteNote + _dropTip);
         setTimeout(function () { var l = document.getElementById('stList'); if (l) l.style.display = 'none'; }, 2500);
       }
     } catch (e) {
