@@ -5403,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107m';
+    var workerUrl = 'worker.js?v=1107n';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6044,13 +6044,14 @@ function gcpApplyCellSel(L) {
     scheduleDraw();
   }
 }
-/* 选小区后自动缩放到该小区采样点所在区域（1107i）：
-   包围盒是 WGS84 经纬度 → WGS84 墨卡托 → frameBboxOf 换算到当前底图帧再 fit，
-   高德下绝不直接拿原始墨卡托 fit（会偏 260–300 米，1106j–1106o 同类 bug）。
-   1107k：多点包围盒的拟合中心不用角点平均——先在 WGS84 里取包围盒中心、单点
-   换算到帧坐标再指定给 fitToBox（角点平均在 4km 包围盒上偏 1.56 米）。
-   包围盒退化（地面宽高都 < 50 米，如只有一个点）时改为以该点为中心缩放到 16 级。
+/* 选小区后缩放到该小区所在区域（1107i 起）：
+   1107k：中心取包围盒的 WGS84 中心、单点换算到帧坐标（角点平均在 4km 包围盒上偏 1.56 米）。
    1107l：上限与搜索下拉点击同级（16 级），不再顶到 17 级；点散的大区仍按包围盒 fit。
+   1107n：改固定 14 级、不再 fit（用户拍板）。1107l 只降上限治不了点散的小区：
+   fit 按小区全部采样点最外圈 min/max、无离群处理，H5H-0743 的 811 个点散在
+   十几公里农田里、fit 缩到约 13-14 级，而直接搜索固定 16/17，两边差三四级。
+   固定级别后每次距离一样，跟直接搜索一个做法；点散的采样点会出视野（同口径）。
+   中心仍取包围盒的 WGS84 中心（1107k 算法不动）。
    只在用户主动选小区时调用（gcpSelectCell，联想点选与回车都走它）；
    面板打开/切层/刷新恢复/清除都不调。 */
 function gcpZoomToCell(L, duration) {
@@ -6059,22 +6060,12 @@ function gcpZoomToCell(L, duration) {
   if (!bb) return;   /* 包围盒未建或该小区 0 行：不移图、不报错 */
   var d = (duration === undefined) ? 350 : duration;
   var midLon = (bb[0] + bb[2]) / 2, midLat = (bb[1] + bb[3]) / 2;
-  var gw = groundDist([bb[0], bb[1]], [bb[2], bb[1]]);
-  var gh = groundDist([bb[0], bb[1]], [bb[0], bb[3]]);
-  if (gw < 50 && gh < 50) {
-    var c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
-    if (d > 0) {
-      try { map.getView().animate({ center: c, zoom: 16, duration: d }); }
-      catch (e) { map.getView().setCenter(c); map.getView().setZoom(16); }
-    } else { map.getView().setCenter(c); map.getView().setZoom(16); }
-    return;
-  }
-  var fb = frameBboxOf([lonToMercX(bb[0]), latToMercY(bb[1]), lonToMercX(bb[2]), latToMercY(bb[3])]);
-  /* 1107k：中心不用角点平均的帧包围盒中心——先在 WGS84 里取包围盒中心、单点换算
-     到帧坐标再传给 fitToBox（多点 C 上旧算法偏 1.56 米、新算法约 0.001 米；分辨率
-     仍按帧包围盒大小算，全部采样点仍在视野内）。 */
-  var fc = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
-  fitToBox(fb, d, L.ds.n > SITE_FAST_LIMIT, fc, 16);   /* 1107l：fit 上限 16（搜索下拉点击那档） */
+  var c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
+  if (d > 0 && L.ds.n > SITE_FAST_LIMIT) d = 0;   /* heavy：无动画直接定位（fitToBox 同规则） */
+  if (d > 0) {
+    try { map.getView().animate({ center: c, zoom: 14, duration: d }); }
+    catch (e) { map.getView().setCenter(c); map.getView().setZoom(14); }
+  } else { map.getView().setCenter(c); map.getView().setZoom(14); }
 }
 function gcpSelectCell(val) {
   var L = gcpCurLayer();
