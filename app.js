@@ -1137,19 +1137,26 @@ function shortName(n) {
 }
 
 /* 把视图适配到一个墨卡托包围盒（fitLayer 主体，供顶部地市缩放复用）。
-   heavy=数据量大时跳过动画（动画每帧都重绘会卡） */
-function fitToBox(b, duration, heavy) {
+   heavy=数据量大时跳过动画（动画每帧都重绘会卡）。
+   center=明确指定的视图中心（帧坐标）：1107k 栅格选小区用——WGS84 包围盒中心
+   单点换算到帧坐标。GCJ-02 偏移随地点变，角点平均的帧包围盒中心在 4km 包围盒
+   上能偏 1.56 米、16km 上偏 32 米；指定中心后只剩换算往返残差（约 0.001 米）。
+   不传 center 时行为与原来一字不差。 */
+function fitToBox(b, duration, heavy, center) {
   if (!b) return;
   var d = (duration === undefined) ? 350 : duration;
   if (d > 0 && heavy) d = 0;
-  if (d > 0) {
+  if (d > 0 && !center) {
     map.getView().fit(b, { padding: [60, 60, 60, 60], maxZoom: 17, duration: d });
     return;
   }
   /* OL 的 fit(duration:0) 不生效，这里改为直接定位 */
   var size = map.getSize();
   var v = map.getView();
-  if (!size || !size[0]) { v.fit(b, { padding: [60, 60, 60, 60], maxZoom: 17 }); return; }
+  if (!size || !size[0]) {
+    if (center) { v.fit(b, { padding: [60, 60, 60, 60], maxZoom: 17 }); v.setCenter(center); return; }
+    v.fit(b, { padding: [60, 60, 60, 60], maxZoom: 17 }); return;
+  }
   var pad = 60;
   var w = Math.max(1, size[0] - pad * 2);
   var h = Math.max(1, size[1] - pad * 2);
@@ -1157,8 +1164,11 @@ function fitToBox(b, duration, heavy) {
   /* 分辨率越小越放大：maxZoom 限制最密，minZoom 限制最疏 */
   res = Math.max(res, v.getResolutionForZoom(17));
   res = Math.min(res, v.getResolutionForZoom(1));
-  v.setCenter([(b[0] + b[2]) / 2, (b[1] + b[3]) / 2]);
-  v.setResolution(res);
+  var c = center || [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
+  if (d > 0) {
+    try { v.animate({ center: c, resolution: res, duration: d }); }
+    catch (e) { v.setCenter(c); v.setResolution(res); }
+  } else { v.setCenter(c); v.setResolution(res); }
 }
 
 function fitLayer(L, duration) {
@@ -5392,7 +5402,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107j';
+    var workerUrl = 'worker.js?v=1107k';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6036,6 +6046,8 @@ function gcpApplyCellSel(L) {
 /* 选小区后自动缩放到该小区采样点所在区域（1107i）：
    包围盒是 WGS84 经纬度 → WGS84 墨卡托 → frameBboxOf 换算到当前底图帧再 fit，
    高德下绝不直接拿原始墨卡托 fit（会偏 260–300 米，1106j–1106o 同类 bug）。
+   1107k：多点包围盒的拟合中心不用角点平均——先在 WGS84 里取包围盒中心、单点
+   换算到帧坐标再指定给 fitToBox（角点平均在 4km 包围盒上偏 1.56 米）。
    包围盒退化（地面宽高都 < 50 米，如只有一个点）时改为以该点为中心缩放到 17 级。
    只在用户主动选小区时调用（gcpSelectCell，联想点选与回车都走它）；
    面板打开/切层/刷新恢复/清除都不调。 */
@@ -6056,7 +6068,11 @@ function gcpZoomToCell(L, duration) {
     return;
   }
   var fb = frameBboxOf([lonToMercX(bb[0]), latToMercY(bb[1]), lonToMercX(bb[2]), latToMercY(bb[3])]);
-  fitToBox(fb, d, L.ds.n > SITE_FAST_LIMIT);
+  /* 1107k：中心不用角点平均的帧包围盒中心——先在 WGS84 里取包围盒中心、单点换算
+     到帧坐标再传给 fitToBox（多点 C 上旧算法偏 1.56 米、新算法约 0.001 米；分辨率
+     仍按帧包围盒大小算，全部采样点仍在视野内）。 */
+  var fc = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
+  fitToBox(fb, d, L.ds.n > SITE_FAST_LIMIT, fc);
 }
 function gcpSelectCell(val) {
   var L = gcpCurLayer();
