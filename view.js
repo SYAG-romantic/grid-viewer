@@ -184,7 +184,7 @@ function zoomToCity() {
     for (var pi = 0; pi < vL.polygons.length; pi++) {
       var pg = vL.polygons[pi];
       if (!zMatcher(pg.props || {})) continue;
-      var bb = pg._bbox || polyBBoxMerc(pg);
+      var bb = frameBboxOf(pg._bbox || polyBBoxMerc(pg));   /* #3：_bbox 是 WGS84 帧，fit 要换算到当前底图帧 */
       if (bb) {
         found = true;
         if (bb[0] < x0) x0 = bb[0]; if (bb[2] > x1) x1 = bb[2];
@@ -863,8 +863,11 @@ function strokeSiteHl(c, L, i, t, w, h) {
       mR = _bstHl.r; beamHl = _bstHl.beam;
     }
   }
-  var rp = mR * Math.abs(t[0]);   /* 与扇形绘制同尺度（CSS 像素），旧式多乘设备倍率会画大 */
+  var _cosHl = viewCosLat();
+  var rp = mR * Math.abs(t[0]) / _cosHl;   /* #1：地面米除 cos(纬度)，与扇形绘制同尺度；#15：统一钳 500px（室分圆 200px） */
   if (!(rp > 0)) rp = 40;
+  if (rp < 2) rp = 2;
+  if (rp > (isIndoor ? 200 : 500)) rp = (isIndoor ? 200 : 500);
   if (px < -rp - 20 || py < -rp - 20 || px > w + rp + 20 || py > h + rp + 20) return;
   /* 1106w：高亮圈加粗加深（4G 扇区同为红色，旧 2.5px 易与扇区糊在一起）；与栅格/边界高亮同一套 */
   c.strokeStyle = '#c0392b';
@@ -1412,6 +1415,7 @@ function glsInit() {
       'uniform float u_citySel;\n' +
       'uniform float u_band;\n' +
       'uniform float u_sub;\n' +
+      'uniform float u_cosLat;\n' + /* #1：频段模式的 a_rb.x 是地面米，画成像素要除 cos(纬度) */
       'uniform int u_grpFltOn;\n' + /* 0 不过滤；1 按 u_grpOn 数组裁（图例多选） */
       'uniform int u_grpOn[128];\n' + /* 分组序号→1 画 / 0 不画；过滤开启时序号 ≥128 的分组不画（与 Canvas 路径一致） */
       'out vec3 v_col;\n' +
@@ -1436,7 +1440,7 @@ function glsInit() {
       '    if (a_azk.y < 0.5) {\n' +
       '      float hb = (u_band > 0.5 && a_rb.y > 0.0) ? a_rb.y : u_half;\n' +
       '      ang = a_azk.x - hb - 1.5707963 + a_t*hb*2.0;\n' +
-      '      rad = (u_band > 0.5 && a_rb.x > 0.0) ? a_rb.x*u_t0.x : u_R;\n' +
+      '      rad = (u_band > 0.5 && a_rb.x > 0.0) ? a_rb.x*u_t0.x/u_cosLat : u_R;\n' +
       '    } else if (a_azk.y < 1.5) {\n' +
       '      ang = a_t*6.2831853;\n' +
       '      rad = u_dotR;\n' +
@@ -1535,6 +1539,7 @@ function glsInit() {
         u_citySel: gl.getUniformLocation(progFan, 'u_citySel'),
         u_sub: gl.getUniformLocation(progFan, 'u_sub'),
         u_band: gl.getUniformLocation(progFan, 'u_band'),
+        u_cosLat: gl.getUniformLocation(progFan, 'u_cosLat'),
         u_grpFltOn: gl.getUniformLocation(progFan, 'u_grpFltOn'),
         u_grpOn: gl.getUniformLocation(progFan, 'u_grpOn[0]')
       },
@@ -1764,13 +1769,31 @@ function glsBindInst(gl, loc, buf, size, prog) {
 /* 图例多选 uniform 数组的复用缓冲：每帧每层都填，避免逐帧分配 */
 var _grpOnScratch = new Int32Array(128);
 
+/* 视图中心纬度的 cos（地面米 → 墨卡托米换算用，#1）：
+   绘制侧用 box 中心（与 glDrawGrid/drawGrid 同口径），拾取/高亮侧用视图中心，
+   两者都是当前视野的纬度、口径一致；纬度越高 cos 越小，扇区画得越大才对 */
+function viewCosLat() {
+  var lat = 43.8;
+  try {
+    var c = map.getView().getCenter();
+    if (c && isFinite(c[1])) lat = 2 * Math.atan(Math.exp(c[1] / 6378137)) - Math.PI / 2;
+  } catch (e) {}
+  var cl = Math.cos(lat);
+  return (cl > 0.05) ? cl : 0.05;
+}
+
 function glDrawSites(L, t, w, h, box, dpr) {
   if (!L.siteGlOk || !glsInit()) return false;
   var gl = GLS.gl;
 
-  /* 实地尺寸：宏站 80 米，室分 4G 20 米 / 5G 15 米。直接用 view 分辨率（米/像素） */
+  /* 实地尺寸：宏站 80 米，室分 4G 20 米 / 5G 15 米。#1：view 分辨率是墨卡托米/像素，
+     地面米要先除 cos(纬度) 换成墨卡托米再除分辨率，否则纬度 43.8 处扇区小约 28% */
   var _res = 0;
   try { _res = map.getView().getResolution() || 0; } catch (e) {}
+  var _yc = (box[1] + box[3]) * 0.5;
+  var _latRad = 2 * Math.atan(Math.exp(_yc / 6378137)) - Math.PI / 2;
+  var _cosLat = Math.cos(_latRad);
+  if (!(_cosLat > 0.05)) _cosLat = 0.05;
   /* 4G/5G 分规格：4G 80米/35°，5G 60米/45°，室分按比例；
      1107a：扇区形状（图层级全局值）优先于制式默认值；室分圆固定 */
   var _is5g = (L.rat === '5G');
@@ -1783,9 +1806,9 @@ function glDrawSites(L, t, w, h, box, dpr) {
     /* 半径必须是 CSS 像素（着色器 u_size 是 CSS 尺寸、实例坐标也是 CSS 像素）：
        旧公式多乘了设备倍率，高分屏上扇形画大 1.5~2 倍、拾取按真实米数算 → 点不中。
        频段模式走 a_rb×t[0] 没被乘，所以只有制式模式出问题 */
-    R = _sectorM / _res;
-    dotR = _dotM / _res;
-    /* 钳位：太小看不见，太大卡死 */
+    R = _sectorM / _res / _cosLat;
+    dotR = _dotM / _res / _cosLat;
+    /* 钳位：太小看不见，太大卡死（#15：GL/Canvas/拾取/高亮四处统一 500px；室分圆 200px 不动） */
     if (R < 2) R = 2; if (R > 500) R = 500;
     if (dotR < 2) dotR = 2; if (dotR > 200) dotR = 200;
   } else {
@@ -1806,6 +1829,7 @@ function glDrawSites(L, t, w, h, box, dpr) {
   gl.uniform1f(loc.u_R, R);
   gl.uniform1f(loc.u_half, half);
   gl.uniform1f(loc.u_dotR, dotR);
+  if (loc.u_cosLat) gl.uniform1f(loc.u_cosLat, _cosLat);   /* #1：频段模式 a_rb 半径除 cosLat */
   gl.uniform1f(loc.u_alpha, (L.siteAlpha || 0.6) * (L.opacity == null ? 1 : L.opacity));
   var _cs = (L.citySel !== undefined && L.citySel !== '*' && L.citySel !== 'none') ? parseFloat(L.citySel) : -1;
   if (loc.u_citySel) gl.uniform1f(loc.u_citySel, _cs);
@@ -2274,11 +2298,15 @@ function drawSites(c, L, t, w, h, box) {
   var scSel = (L.citySel !== undefined && L.citySel !== '*' && L.citySel !== 'none') ? parseInt(L.citySel, 10) : -1;
   var scIdx = (scSel >= 0 && L.cityIdx) ? L.cityIdx : null;
   /* 实地尺寸分制式（与 WebGL 一致）：4G 80米/35°，5G 60米/45°；
-     1107a：扇区形状（图层级全局值）优先于制式默认值；室分圆固定 */
+     1107a：扇区形状（图层级全局值）优先于制式默认值；室分圆固定。
+     #1：t[0] 是像素/墨卡托米，地面米先除 cos(纬度，取 box 中心、与 drawGrid 同口径） */
   var _scale = Math.abs(t0) || 0;
   var _shpCv = sectorShapeOf(L);
-  var R = (_scale > 0) ? _shpCv.r * _scale : STATE.siteR;
-  if (R < 2) R = 2; if (R > 200) R = 200;
+  var _ycCv = (b1 + b3) * 0.5;
+  var _cosLatCv = Math.cos(2 * Math.atan(Math.exp(_ycCv / 6378137)) - Math.PI / 2);
+  if (!(_cosLatCv > 0.05)) _cosLatCv = 0.05;
+  var R = (_scale > 0) ? _shpCv.r * _scale / _cosLatCv : STATE.siteR;
+  if (R < 2) R = 2; if (R > 500) R = 500;   /* #15：Canvas 钳位与 GL 统一成 500px */
   var half = _shpCv.beam * DEG * 0.5;
   var azArr = L.azCol ? L.ds.num[L.azCol] : null;
   var mx = L.mx, my = L.my;
@@ -2422,8 +2450,12 @@ function pickSiteSector(L, pixel, t, res) {
   var _sectorM = _shpPk.r;
   var _beamW = _shpPk.beam;
   var _indoorM = _is5g ? 15 : 20;
-  var Rpx = _sectorM * _pxPerMerc;
-  var RpxIndoor = _indoorM * _pxPerMerc;
+  /* #1/#15：拾取半径与绘制同口径——地面米除 cos(视图中心纬度)，再统一钳到 500px
+     （室分圆 200px）；之前不除 cosLat，拾取区比画出来的扇区小约 28%，
+     不钳制时巨半径（100000 米）会让命中区失控 */
+  var _cosPk = viewCosLat();
+  var Rpx = Math.min(500, Math.max(2, _sectorM * _pxPerMerc / _cosPk));
+  var RpxIndoor = Math.min(200, Math.max(2, _indoorM * _pxPerMerc / _cosPk));
   var half = _beamW * Math.PI / 360;
   /* 频段模式：每行按频段表取半径/波束角，与绘制同口径 */
   var _bandKeys = (siteUseBand(L) && L.bandCol) ? buildBandInfo(L) : null;
@@ -2462,7 +2494,7 @@ function pickSiteSector(L, pixel, t, res) {
       var _ovP = (_bkP && L.bandOverride && L.bandOverride[_bkP]) ? L.bandOverride[_bkP] : null;
       var _rP = (_ovP && isFinite(_ovP.r)) ? _ovP.r : (_bstP ? _bstP.r : null);
       var _bP = (_ovP && isFinite(_ovP.beam)) ? _ovP.beam : (_bstP ? _bstP.beam : null);
-      if (isFinite(_rP)) RpxI = _rP * _pxPerMerc;
+      if (isFinite(_rP)) RpxI = Math.min(500, Math.max(2, _rP * _pxPerMerc / _cosPk));
       if (isFinite(_bP)) halfI = _bP * Math.PI / 360;
     }
     if (d2 > RpxI * RpxI) continue;
@@ -3322,10 +3354,17 @@ function renderLegend() {
       if (g.key === 'rat' || !g.indoor) { ratColor = g.color; break; }
     }
     var ratName = (L.rat === '5G') ? '5G' : (L.rat === '4G') ? '4G' : '扇区';
-    /* 制式模式下同样支持点选过滤（按 group key：rat / indoor，可多选） */
-    var _onR = lgRowCls(STATE.siteGroupFilter.has('rat'), STATE.siteGroupFilter.size);
+    /* #7：单色模式的宏站分组键是 'one'（buildSiteColors keyOf），不是 'rat'；
+       从 colorGroups 取第一个非室分组的实际键（回退 'one'），点选过滤才能对上绘制的分组。
+       之前写死 'rat'，点"宏站扇区"行只改了过滤集合里的 'rat'，图上分组键是 'one'，等于没点 */
+    var _macroKey = 'one';
+    for (var _mk = 0; _mk < (L.colorGroups || []).length; _mk++) {
+      if (!L.colorGroups[_mk].indoor) { _macroKey = L.colorGroups[_mk].key || 'one'; break; }
+    }
+    /* 制式模式下同样支持点选过滤（按 group key：宏站实际键 / indoor，可多选） */
+    var _onR = lgRowCls(STATE.siteGroupFilter.has(_macroKey), STATE.siteGroupFilter.size);
     var _onIR = lgRowCls(STATE.siteGroupFilter.has('indoor'), STATE.siteGroupFilter.size);
-    html += '<div class="li lgi' + _onR + '" data-g="rat" title="点击切换宏站扇区的显示，可多选">' +
+    html += '<div class="li lgi' + _onR + '" data-g="' + esc(_macroKey) + '" title="点击切换宏站扇区的显示，可多选">' +
       '<i style="background:' + ratColor + ';border-radius:0;' +
       'clip-path:polygon(50% 100%,0 0,100% 0)"></i><span>' + ratName + ' 宏站扇区</span></div>';
     html += '<div class="li lgi' + _onIR + '" data-g="indoor" title="点击切换室分的显示，可多选">' +
