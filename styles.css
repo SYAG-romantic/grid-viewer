@@ -694,6 +694,23 @@ html.light #btnTheme .ic-sun{display:block}
 .st-item .st-city{color:var(--fg3);font-size:11.5px;margin-right:6px}
 .st-item.on .st-city{color:rgba(255,255,255,.75)}
 .st-empty{padding:14px 10px;color:var(--fg3);font-size:12.5px;text-align:center}
+/* 栅格模块（1107e）：统计区里的按小区筛选面板。平面、无动画 */
+#gridCellPanel{position:absolute;top:38px;right:0;width:320px;max-height:430px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;z-index:21;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+.gcp-layer{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 10px;border:0;background:transparent;color:var(--fg);font-size:12.5px;cursor:pointer;border-radius:6px}
+.gcp-layer:hover{background:var(--hover)}
+.gcp-layer.on{background:var(--soft);color:var(--accent)}
+.gcp-lnm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gcp-lct{color:var(--fg3);font-size:11.5px;white-space:nowrap}
+.gcp-searchrow{display:flex;gap:6px;padding:6px 10px 2px}
+.gcp-searchrow input{flex:1;min-width:0;height:30px;font-size:12px;border:1px solid var(--line);border-radius:8px;background:var(--glass);color:var(--fg);padding:0 8px;outline:none}
+.gcp-searchrow input:disabled{opacity:.5}
+.gcp-searchrow button{flex:0 0 auto;height:30px;padding:0 10px;font-size:12px;color:var(--fg2);background:var(--soft);border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.gcp-searchrow button:hover{background:var(--hover)}
+.gcp-hint{padding:4px 12px 0;font-size:12px;color:var(--fg3)}
+.gcp-stat{display:flex;justify-content:space-between;gap:8px;padding:3px 12px;font-size:12.5px;color:var(--fg)}
+.gcp-stat span{color:var(--fg3)}
+.gcp-stat b{font-weight:600;font-variant-numeric:tabular-nums}
+#gcpStats{padding:2px 0 10px}
 .st-foot{display:flex;align-items:center;justify-content:space-between;gap:8px}
 #stInfo{font-size:11.5px;color:var(--fg3);flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .st-btns{display:flex;gap:6px}
