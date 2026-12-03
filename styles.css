@@ -259,9 +259,7 @@ button.panbtn.closed svg{transform:rotate(180deg)}
 
 /* ---------- 图层列表 ---------- */
 #layerList{margin-top:4px}
-.layer{background:var(--glass);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:9px;padding:5px 8px;margin-bottom:5px;touch-action:pan-y;cursor:grab}
-.layer.dragging{border-color:var(--accent);background:var(--soft);cursor:grabbing;user-select:none;-webkit-user-select:none}
-.drop-line{height:2px;background:var(--accent);border-radius:1px;margin:2px 0;pointer-events:none}
+.layer{background:var(--glass);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid var(--line);border-radius:9px;padding:5px 8px;margin-bottom:5px}
 /* 图层分组模块：工参/栅格/边界各一组，组头点击折叠 */
 .lgroup{margin-bottom:9px}
 .lg-head{display:flex;align-items:center;gap:7px;padding:1px 2px 5px;cursor:pointer;user-select:none;-webkit-user-select:none}
