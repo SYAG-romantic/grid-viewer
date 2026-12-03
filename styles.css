@@ -389,10 +389,10 @@ button.tbtn .tcar{position:absolute;right:3px;bottom:3px;width:0;height:0;
 .tp-b td.num{text-align:right;font-variant-numeric:tabular-nums;color:var(--fg);white-space:nowrap}
 .tp-b td.sw{width:22px}
 .tp-b td.sw i{display:inline-block;width:14px;height:11px;border-radius:2px;vertical-align:-1px}
-/* 档位分布：色块-档名-数量-百分比，四列紧凑对齐 */
+/* 档位分布：色块-档名-数量-百分比，四列紧凑对齐（1107d：个数与百分比之间留 14px 间距，避免 "15"+"10.27%" 连成 "1510.27%"；百分比列加宽到 58px，容得下 "100.00%"） */
 .tp-b table.dist td.band{white-space:nowrap;padding-right:8px}
-.tp-b table.dist td.num{width:56px;text-align:right;color:var(--fg2)}
-.tp-b table.dist td.pct{width:44px;text-align:right;color:var(--fg3)}
+.tp-b table.dist td.num{width:56px;text-align:right;color:var(--fg2);padding-right:14px}
+.tp-b table.dist td.pct{width:58px;text-align:right;color:var(--fg3)}
 .tp-b .k{color:var(--fg3)}
 .tp-b .hl{color:var(--accent);font-weight:500}
 
