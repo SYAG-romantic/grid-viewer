@@ -1433,7 +1433,7 @@ function showJumpResults(res, kw) {
             STATE.hlPoly = { L: r.L, pg: r.pg }; var _rp = r.pg.props || {}; STATE.sceneName = getSceneName(_rp, r.L) || String(r.name || '');
             if (STATE.sceneSel) { STATE.sceneSel = false; if (typeof ST !== 'undefined') ST.selScene = -1; }
             try {
-              map.getView().animate({ center: [cx, cy], zoom: 14, duration: 400 });
+              map.getView().animate({ center: [cx, cy], zoom: 15, duration: 400 });
             } catch (e) {}
             scheduleDraw();
           }
@@ -5140,7 +5140,7 @@ function bindUI() {
                   }
                 }
                 STATE.sceneName = String(_sn || props[pk] || '');
-                map.getView().animate({ center: [cx, cy], zoom: 14, duration: 400 });
+                map.getView().animate({ center: [cx, cy], zoom: 15, duration: 400 });
                 scheduleDraw();
                 return;
               }
@@ -5181,7 +5181,7 @@ function bindUI() {
         if (isFinite(x0) && isFinite(y0)) {
           STATE.hlCell = { L: L, i: _idx };
           try {
-            map.getView().animate({ center: [x0, y0], zoom: 17, duration: 400 });
+            map.getView().animate({ center: [x0, y0], zoom: 16, duration: 400 });
           } catch (e) {}
           hideJumpResults();
           _foundExact = true;
@@ -5204,7 +5204,7 @@ function bindUI() {
       if (isFinite(x0) && isFinite(y0)) {
         STATE.hlCell = { L: r0.L, i: r0.i };
         try {
-          map.getView().animate({ center: [x0, y0], zoom: 17, duration: 400 });
+          map.getView().animate({ center: [x0, y0], zoom: 16, duration: 400 });
         } catch (e) {}
         hideJumpResults();
         return;
@@ -5223,7 +5223,7 @@ function bindUI() {
             var _cx = _sc[0], _cy = _sc[1];
             STATE.hlPoly = { L: _sL, pg: _spg }; var _sp = _spg.props || {}; STATE.sceneName = getSceneName(_sp, _sL) || String(_sres[0].name || '');
             if (STATE.sceneSel) { STATE.sceneSel = false; if (typeof ST !== 'undefined') ST.selScene = -1; }
-            try { map.getView().animate({ center: [_cx, _cy], zoom: 14, duration: 400 }); } catch (e) {}
+            try { map.getView().animate({ center: [_cx, _cy], zoom: 15, duration: 400 }); } catch (e) {}
             scheduleDraw();
             hideJumpResults();
             return;
@@ -5403,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107o';
+    var workerUrl = 'worker.js?v=1107p';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -5489,14 +5489,14 @@ async function reprojectAll() {
   if (currentSel()) { try { applySelection(); } catch (e) { } }
 }
 
-/* 右下角实时经纬度＋缩放级别读数（1107o）：经纬度跟鼠标走，对外一律 WGS84
+/* 图例底部读数行（1107o 独立卡片、1107p 收进图例底部一行）：经纬度跟鼠标走，对外一律 WGS84
    （帧坐标经 mercToWgs 回算，高德下是 GCJ-02 帧、必须换算回 WGS84，绝不显示火星坐标）；
    鼠标离开地图后保留最后一次的值；打开页面先显示地图中心＋当前级别 */
 var _crLastPx = null, _crRaf = 0;
 function _crWrite(ll, zm) {
   var a = document.getElementById('crLL'), b = document.getElementById('crZoom');
   if (a) a.textContent = ll[0].toFixed(6) + ', ' + ll[1].toFixed(6);
-  if (b) b.textContent = '缩放 ' + Math.round(zm) + ' 级';
+  if (b) b.textContent = Math.round(zm) + ' 级';
 }
 function _crUpdate() {
   _crRaf = 0;
@@ -5512,7 +5512,7 @@ function _crUpdate() {
 function _crSchedule() { if (!_crRaf) _crRaf = requestAnimationFrame(_crUpdate); }
 function initCoordReadout() {
   if (typeof map === 'undefined' || !map) return;
-  if (!document.getElementById('coordReadout')) return;
+  if (!document.getElementById('crLL')) return;   /* 1107p：读数行在图例底部 #legendFoot 内 */
   map.on('pointermove', function (evt) { _crLastPx = evt.pixel; _crSchedule(); });
   var v = map.getView();
   v.on('change:center', _crSchedule);
@@ -5542,7 +5542,7 @@ function boot() {
   var _vsBoot = readViewState();
   if (_vsBoot && _vsBoot.c && isFinite(_vsBoot.z)) applyMapView(_vsBoot);
   else { map.getView().setCenter(wgsMercToFrame(lonToMercX(87.6), latToMercY(43.8))); map.getView().setZoom(6); }   /* #3：默认中心是 WGS84 经纬度，高德下要换算成 GCJ 帧 */
-  initCoordReadout();   /* 1107o：右下角实时经纬度＋缩放级别，视图就位后再初填 */
+  initCoordReadout();   /* 1107p：读数在图例底部一行，视图就位后再初填 */
 
   if (!STATE.tk) {
     setTimeout(function () {
@@ -6083,6 +6083,7 @@ function gcpApplyCellSel(L) {
    1107n：改固定 14 级、不再 fit（用户拍板）。1107l 只降上限治不了点散的小区：
    fit 按小区全部采样点最外圈 min/max、无离群处理，H5H-0743 的 811 个点散在
    十几公里农田里、fit 缩到约 13-14 级，而直接搜索固定 16/17，两边差三四级。
+   1107p：用户拍板搜索缩放全统一，小区全部固定 16 级——本函数 14 改 16。
    固定级别后每次距离一样，跟直接搜索一个做法；点散的采样点会出视野（同口径）。
    中心仍取包围盒的 WGS84 中心（1107k 算法不动）。
    只在用户主动选小区时调用（gcpSelectCell，联想点选与回车都走它）；
@@ -6096,9 +6097,9 @@ function gcpZoomToCell(L, duration) {
   var c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
   if (d > 0 && L.ds.n > SITE_FAST_LIMIT) d = 0;   /* heavy：无动画直接定位（fitToBox 同规则） */
   if (d > 0) {
-    try { map.getView().animate({ center: c, zoom: 14, duration: d }); }
-    catch (e) { map.getView().setCenter(c); map.getView().setZoom(14); }
-  } else { map.getView().setCenter(c); map.getView().setZoom(14); }
+    try { map.getView().animate({ center: c, zoom: 16, duration: d }); }
+    catch (e) { map.getView().setCenter(c); map.getView().setZoom(16); }
+  } else { map.getView().setCenter(c); map.getView().setZoom(16); }
 }
 function gcpSelectCell(val) {
   var L = gcpCurLayer();
@@ -6392,9 +6393,10 @@ function stSelectScene(si) {
   STATE.sceneName = getSceneName(pg.props || {}, L) || ('场景 ' + (si + 1));
   var bb = frameBboxOf(pg._bbox || polyBBoxMerc(pg));   /* #3：_bbox 是 WGS84 帧，fit 要换算到当前底图帧 */
   if (bb) {
-    /* 按场景实际大小贴合缩放（固定 14 级对小场景太远）：外扩 18% + 60 米边距，最大 16.5 级 */
-    var pw = (bb[2] - bb[0]) * 0.18 + 60, ph = (bb[3] - bb[1]) * 0.18 + 60;
-    try { map.getView().fit([bb[0] - pw, bb[1] - ph, bb[2] + pw, bb[3] + ph], { duration: 400, maxZoom: 16.5 }); } catch (e) {}
+    /* 1107p：场景固定 15 级（用户拍板搜索缩放全统一）；中心取帧包围盒中心，
+       与搜索场景居中同口径（1107k 级约 1–2 米偏差在 15 级下不可见，不单点换算） */
+    var _ccx = (bb[0] + bb[2]) / 2, _ccy = (bb[1] + bb[3]) / 2;
+    try { map.getView().animate({ center: [_ccx, _ccy], zoom: 15, duration: 400 }); } catch (e) {}
   }
   if (pg._ringsMerc.length && pg._ringsMerc[0].length >= 3) {
     /* 不抽稀：面板统计必须和导出（完整环）口径一致，抽稀会把边界附近的点判错；
