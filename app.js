@@ -27,9 +27,7 @@ function renderLayerList() {
   var FIT_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9V4h5"/><path d="M15 4h5v5"/><path d="M20 15v5h-5"/><path d="M9 20H4v-5"/></svg>';
   var DEL_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 14h10l1-14"/></svg>';
   var TAG_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h6M14 7h6M4 17h10M18 17h2"/><circle cx="12" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>';
-  /* #21：上移 / 下移 / 重命名图标 */
-  var UP_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 15l-6-6-6 6"/></svg>';
-  var DOWN_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+  /* #21：重命名图标（1107c：上移/下移按钮已删，改按住拖动排序） */
   var REN_SVG = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>';
     var html = '';
   for (var ki = 0; ki < KIND_ORDER.length; ki++) {
@@ -71,17 +69,11 @@ function renderLayerList() {
       if (L.selDef && L.selTotal) {
         meta += ' · 选择 ' + L.selTotal.toLocaleString() + ' 个';
       }
-      /* #21：上移/下移（只在同类型里找邻居，改绘制顺序；没有邻居就不画按钮） */
-      var _li = layers.indexOf(L), _hasUp = false, _hasDown = false;
-      for (var _ui = _li - 1; _ui >= 0; _ui--) { if (layers[_ui].kind === L.kind) { _hasUp = true; break; } }
-      for (var _di = _li + 1; _di < layers.length; _di++) { if (layers[_di].kind === L.kind) { _hasDown = true; break; } }
       html += '<div class="layer' + (selected === L ? ' sel' : '') + '" data-id="' + L.id + '">' +
         '<div class="lt">' +
         '<input type="checkbox" ' + (L.visible ? 'checked' : '') + ' data-act="vis">' +
         '<span class="nm" data-act="sel" title="' + esc(L.name) + '">' + esc(shortName(L.name)) + '</span>' +
         '<span class="ops">' +
-        (_hasUp ? '<button data-act="up" class="icobtn" title="上移">' + UP_SVG + '</button>' : '') +
-        (_hasDown ? '<button data-act="down" class="icobtn" title="下移">' + DOWN_SVG + '</button>' : '') +
         '<button data-act="ren" class="icobtn" title="重命名">' + REN_SVG + '</button>' +
         (((L.kind === 'vector' && L.polygons && L.polygons.length) ||
           ((L.kind === 'site' || L.kind === 'grid') && L.ds && L.ds.columns && L.ds.columns.length))
@@ -123,14 +115,11 @@ function renderLayerList() {
     el.querySelector('[data-act="sel"]').onclick = function () { selectLayer(L); };
     el.querySelector('[data-act="del"]').onclick = function () { removeLayer(L); };
     el.querySelector('[data-act="fit"]').onclick = function () { fitLayer(L); };
-    var _upBtn = el.querySelector('[data-act="up"]');
-    if (_upBtn) _upBtn.onclick = function () { moveLayer(L, -1); };
-    var _downBtn = el.querySelector('[data-act="down"]');
-    if (_downBtn) _downBtn.onclick = function () { moveLayer(L, 1); };
     var _renBtn = el.querySelector('[data-act="ren"]');
     if (_renBtn) _renBtn.onclick = function () { renameLayerInline(el, L); };
     var _fldBtn = el.querySelector('[data-act="fld"]');
     if (_fldBtn) _fldBtn.onclick = function (e) { e.stopPropagation(); openFieldPop(L); };
+    attachLayerDrag(el, L);   /* 1107c：按住行上下拖动排序 */
   });
 
   /* 「收起全部」的文字跟实际分组状态走（用户单独点过某个分组标题也会同步）；
@@ -148,22 +137,150 @@ function renderLayerList() {
   }
 }
 
-/* #21：图层上移/下移（同类型内换位，改绘制顺序；全量重写缓存，顺序刷新后保留。
-   统计用的 ST.layerId 是下标，换位后跟着图层走，别指到别的层上） */
-function moveLayer(L, dir) {
+/* 1107c：图层移到同组内指定位置（拖动排序的底层；取代 #21 的 moveLayer(L, dir)。
+   groupPos 是组内最终下标；越界钳制；不动返回 false。ST.layerId 是下标，
+   换位前后按图层对象重新定位，统计不串层。 */
+function moveLayerTo(L, groupPos) {
   var idx = layers.indexOf(L);
-  if (idx < 0) return;
-  var j = idx + dir;
-  while (j >= 0 && j < layers.length && layers[j].kind !== L.kind) j += dir;
-  if (j < 0 || j >= layers.length) return;
-  var tmp = layers[idx]; layers[idx] = layers[j]; layers[j] = tmp;
-  if (typeof ST !== 'undefined') {
-    if (ST.layerId === idx) ST.layerId = j;
-    else if (ST.layerId === j) ST.layerId = idx;
-  }
+  if (idx < 0) return false;
+  var grp = [];
+  for (var i = 0; i < layers.length; i++) if (layers[i].kind === L.kind) grp.push(layers[i]);
+  var cur = grp.indexOf(L);
+  if (cur < 0) return false;
+  groupPos = Math.max(0, Math.min(groupPos, grp.length - 1));
+  if (groupPos === cur) return false;
+  var statL = null;
+  if (typeof ST !== 'undefined' && ST.layerId >= 0 && ST.layerId < layers.length) statL = layers[ST.layerId];
+  grp.splice(cur, 1);
+  grp.splice(groupPos, 0, L);
+  var gi = 0;
+  for (var j = 0; j < layers.length; j++) if (layers[j].kind === L.kind) layers[j] = grp[gi++];
+  if (statL) ST.layerId = layers.indexOf(statL);
   renderLayerList();
   scheduleDraw();
   refreshSessionCache();   /* 顺序在清单里，全量重写才写得进去（updateCacheUi 只写 ui） */
+  return true;
+}
+
+/* 1107c：按住图层行上下拖动排序（替代上移/下移按钮）。
+   激活：鼠标移动 >4px；触屏按住约 250ms 不动（竖滑是列表滚动，不抢）。
+   只在同 kind 组内移动；拖到别的组不显示落点线、松手不动。
+   视觉：拖起的行描边＋加深、落点一条插入线；平面，无缩放/回弹动画。 */
+var _layerDrag = null;   /* {L, el, group, startX, startY, pid, ptype, active, target, line, timer} */
+
+function attachLayerDrag(el, L) {
+  el.addEventListener('pointerdown', function (e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    if (e.target && e.target.closest && e.target.closest('button, input, select, a')) return;
+    if (_layerDrag) return;
+    _layerDrag = {
+      L: L, el: el,
+      group: el.closest ? el.closest('.lgroup') : null,
+      startX: e.clientX, startY: e.clientY,
+      pid: e.pointerId, ptype: e.pointerType || 'mouse',
+      active: false, target: null, line: null, timer: null
+    };
+    if (_layerDrag.ptype === 'touch') {
+      /* 触屏：按住 250ms 才激活；先动了就是滚动，取消 */
+      _layerDrag.timer = setTimeout(function () {
+        if (_layerDrag && !_layerDrag.active) layerDragActivate(_layerDrag);
+      }, 250);
+    }
+    window.addEventListener('pointermove', _layerDragMove);
+    window.addEventListener('pointerup', _layerDragUp);
+    window.addEventListener('pointercancel', _layerDragCancel);
+    window.addEventListener('keydown', _layerDragKey);
+    window.addEventListener('touchmove', _layerDragTouchMove, { passive: false });
+  });
+}
+
+function layerDragActivate(d) {
+  if (!d || d.active) return;
+  d.active = true;
+  d.el.classList.add('dragging');
+  d.el.style.touchAction = 'none';
+  layerDragShowLine(d, d.startX, d.startY);
+}
+
+function _layerDragMove(e) {
+  var d = _layerDrag;
+  if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
+  if (!d.active) {
+    var dx = e.clientX - d.startX, dy = e.clientY - d.startY;
+    if (d.ptype === 'touch') {
+      /* 触屏没按住够时间就动了：是滚动，取消拖拽 */
+      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) layerDragEnd(d);
+      return;
+    }
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) layerDragActivate(d);
+    else return;
+  }
+  if (d.active) layerDragShowLine(d, e.clientX, e.clientY);
+}
+
+function _layerDragTouchMove(e) {
+  /* 拖拽激活后才拦触屏滚动；没激活时不拦，列表照常滑 */
+  if (_layerDrag && _layerDrag.active) e.preventDefault();
+}
+
+function _layerDragKey(e) {
+  if (e.key === 'Escape' && _layerDrag && _layerDrag.active) layerDragEnd(_layerDrag);
+}
+
+function _layerDragUp(e) {
+  var d = _layerDrag;
+  if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
+  if (d.active && d.target !== null && d.target !== undefined) moveLayerTo(d.L, d.target);
+  layerDragEnd(d);
+}
+
+function _layerDragCancel(e) {
+  var d = _layerDrag;
+  if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
+  layerDragEnd(d);   /* 取消不提交 */
+}
+
+function layerDragShowLine(d, cx, cy) {
+  layerDragHideLine(d);
+  d.target = null;
+  var body = d.group ? d.group.querySelector('.lg-body') : null;
+  if (!body) return;
+  /* 只在同组内找落点：用组的外框矩形判，不用 elementFromPoint——拖动中 DOM
+     刚变过（删旧线/插新线），命中测试在 headless 下偶发错判，矩形判更稳 */
+  var gr = d.group.getBoundingClientRect();
+  if (cx < gr.left || cx > gr.right || cy < gr.top || cy > gr.bottom) return;
+  var rows = [];
+  var all = body.querySelectorAll('.layer');
+  for (var i = 0; i < all.length; i++) if (all[i] !== d.el) rows.push(all[i]);
+  var pos = rows.length;   /* 默认插到组末 */
+  for (var j = 0; j < rows.length; j++) {
+    var r = rows[j].getBoundingClientRect();
+    if (cy < r.top + r.height / 2) { pos = j; break; }
+  }
+  var line = document.createElement('div');
+  line.className = 'drop-line';
+  if (pos < rows.length) body.insertBefore(line, rows[pos]);
+  else body.appendChild(line);
+  d.line = line;
+  d.target = pos;   /* 落点线在 rows[pos] 之前 = 组内最终下标 pos */
+}
+
+function layerDragHideLine(d) {
+  if (d.line && d.line.parentNode) d.line.parentNode.removeChild(d.line);
+  d.line = null;
+}
+
+function layerDragEnd(d) {
+  if (!d) return;
+  if (d.timer) { clearTimeout(d.timer); d.timer = null; }
+  layerDragHideLine(d);
+  if (d.el) { d.el.classList.remove('dragging'); d.el.style.touchAction = ''; }
+  window.removeEventListener('pointermove', _layerDragMove);
+  window.removeEventListener('pointerup', _layerDragUp);
+  window.removeEventListener('pointercancel', _layerDragCancel);
+  window.removeEventListener('keydown', _layerDragKey);
+  window.removeEventListener('touchmove', _layerDragTouchMove);
+  if (_layerDrag === d) _layerDrag = null;
 }
 
 /* #21：行内重命名（Enter/失焦提交，Esc 取消；列表、弹窗、导出都读 L.name，天然同名；
@@ -5212,7 +5329,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107b';
+    var workerUrl = 'worker.js?v=1107c';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
