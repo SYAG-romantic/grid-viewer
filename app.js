@@ -116,8 +116,6 @@ function renderLayerList() {
        单独的 data-act="sel" 绑定已删，统一由行级处理接管，一次点按只调一次
        selectLayer。勾选框与图标按钮各干各的，不触发选中。 */
     el.onclick = function (e) {
-      if (_layerRowClickSuppress && Date.now() - _layerRowClickSuppress < 500) { _layerRowClickSuppress = 0; return; }
-      _layerRowClickSuppress = 0;
       if (e.target && e.target.closest && e.target.closest('button, input, select, a')) return;
       selectLayer(L);
     };
@@ -127,7 +125,6 @@ function renderLayerList() {
     if (_renBtn) _renBtn.onclick = function () { renameLayerInline(el, L); };
     var _fldBtn = el.querySelector('[data-act="fld"]');
     if (_fldBtn) _fldBtn.onclick = function (e) { e.stopPropagation(); openFieldPop(L); };
-    attachLayerDrag(el, L);   /* 1107c：按住行上下拖动排序 */
   });
 
   /* 「收起全部」的文字跟实际分组状态走（用户单独点过某个分组标题也会同步）；
@@ -143,158 +140,6 @@ function renderLayerList() {
     }
     _fa.textContent = _allClosed ? '展开全部' : '收起全部';
   }
-}
-
-/* 1107c：图层移到同组内指定位置（拖动排序的底层；取代 #21 的 moveLayer(L, dir)。
-   groupPos 是组内最终下标；越界钳制；不动返回 false。ST.layerId 是下标，
-   换位前后按图层对象重新定位，统计不串层。 */
-function moveLayerTo(L, groupPos) {
-  var idx = layers.indexOf(L);
-  if (idx < 0) return false;
-  var grp = [];
-  for (var i = 0; i < layers.length; i++) if (layers[i].kind === L.kind) grp.push(layers[i]);
-  var cur = grp.indexOf(L);
-  if (cur < 0) return false;
-  groupPos = Math.max(0, Math.min(groupPos, grp.length - 1));
-  if (groupPos === cur) return false;
-  var statL = null;
-  if (typeof ST !== 'undefined' && ST.layerId >= 0 && ST.layerId < layers.length) statL = layers[ST.layerId];
-  grp.splice(cur, 1);
-  grp.splice(groupPos, 0, L);
-  var gi = 0;
-  for (var j = 0; j < layers.length; j++) if (layers[j].kind === L.kind) layers[j] = grp[gi++];
-  if (statL) ST.layerId = layers.indexOf(statL);
-  renderLayerList();
-  scheduleDraw();
-  refreshSessionCache();   /* 顺序在清单里，全量重写才写得进去（updateCacheUi 只写 ui） */
-  return true;
-}
-
-/* 1107c：按住图层行上下拖动排序（替代上移/下移按钮）。
-   激活：鼠标移动 >4px；触屏按住约 250ms 不动（竖滑是列表滚动，不抢）。
-   只在同 kind 组内移动；拖到别的组不显示落点线、松手不动。
-   视觉：拖起的行描边＋加深、落点一条插入线；平面，无缩放/回弹动画。 */
-var _layerDrag = null;   /* {L, el, group, startX, startY, pid, ptype, active, target, line, timer} */
-var _layerRowClickSuppress = 0;   /* 1107g：拖动激活后松手的时间戳，紧随的 click 不选中（500ms 内有效，防孤儿标志） */
-
-function attachLayerDrag(el, L) {
-  el.addEventListener('pointerdown', function (e) {
-    if (e.button !== undefined && e.button !== 0) return;
-    if (e.target && e.target.closest && e.target.closest('button, input, select, a')) return;
-    if (_layerDrag) return;
-    _layerDrag = {
-      L: L, el: el,
-      group: el.closest ? el.closest('.lgroup') : null,
-      startX: e.clientX, startY: e.clientY,
-      pid: e.pointerId, ptype: e.pointerType || 'mouse',
-      active: false, target: null, line: null, timer: null
-    };
-    if (_layerDrag.ptype === 'touch') {
-      /* 触屏：按住 250ms 才激活；先动了就是滚动，取消 */
-      _layerDrag.timer = setTimeout(function () {
-        if (_layerDrag && !_layerDrag.active) layerDragActivate(_layerDrag);
-      }, 250);
-    }
-    window.addEventListener('pointermove', _layerDragMove);
-    window.addEventListener('pointerup', _layerDragUp);
-    window.addEventListener('pointercancel', _layerDragCancel);
-    window.addEventListener('keydown', _layerDragKey);
-    window.addEventListener('touchmove', _layerDragTouchMove, { passive: false });
-  });
-}
-
-function layerDragActivate(d) {
-  if (!d || d.active) return;
-  d.active = true;
-  d.el.classList.add('dragging');
-  d.el.style.touchAction = 'none';
-  layerDragShowLine(d, d.startX, d.startY);
-}
-
-function _layerDragMove(e) {
-  var d = _layerDrag;
-  if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
-  if (!d.active) {
-    var dx = e.clientX - d.startX, dy = e.clientY - d.startY;
-    if (d.ptype === 'touch') {
-      /* 触屏没按住够时间就动了：是滚动，取消拖拽 */
-      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) layerDragEnd(d);
-      return;
-    }
-    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) layerDragActivate(d);
-    else return;
-  }
-  if (d.active) layerDragShowLine(d, e.clientX, e.clientY);
-}
-
-function _layerDragTouchMove(e) {
-  /* 拖拽激活后才拦触屏滚动；没激活时不拦，列表照常滑 */
-  if (_layerDrag && _layerDrag.active) e.preventDefault();
-}
-
-function _layerDragKey(e) {
-  if (e.key === 'Escape' && _layerDrag && _layerDrag.active) layerDragEnd(_layerDrag);
-}
-
-function _layerDragUp(e) {
-  var d = _layerDrag;
-  if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
-  if (d.active) {
-    /* 1107g：拖动激活后松手，紧随的 click 不是点按，不选中。只在 pointerup
-       这里立标志（pointercancel/Esc 后没有 click，不立，免得误拦下一次点按）。 */
-    _layerRowClickSuppress = Date.now();
-    if (d.target !== null && d.target !== undefined) moveLayerTo(d.L, d.target);
-  }
-  layerDragEnd(d);
-}
-
-function _layerDragCancel(e) {
-  var d = _layerDrag;
-  if (!d || (d.pid !== undefined && e.pointerId !== d.pid)) return;
-  layerDragEnd(d);   /* 取消不提交 */
-}
-
-function layerDragShowLine(d, cx, cy) {
-  layerDragHideLine(d);
-  d.target = null;
-  var body = d.group ? d.group.querySelector('.lg-body') : null;
-  if (!body) return;
-  /* 只在同组内找落点：用组的外框矩形判，不用 elementFromPoint——拖动中 DOM
-     刚变过（删旧线/插新线），命中测试在 headless 下偶发错判，矩形判更稳 */
-  var gr = d.group.getBoundingClientRect();
-  if (cx < gr.left || cx > gr.right || cy < gr.top || cy > gr.bottom) return;
-  var rows = [];
-  var all = body.querySelectorAll('.layer');
-  for (var i = 0; i < all.length; i++) if (all[i] !== d.el) rows.push(all[i]);
-  var pos = rows.length;   /* 默认插到组末 */
-  for (var j = 0; j < rows.length; j++) {
-    var r = rows[j].getBoundingClientRect();
-    if (cy < r.top + r.height / 2) { pos = j; break; }
-  }
-  var line = document.createElement('div');
-  line.className = 'drop-line';
-  if (pos < rows.length) body.insertBefore(line, rows[pos]);
-  else body.appendChild(line);
-  d.line = line;
-  d.target = pos;   /* 落点线在 rows[pos] 之前 = 组内最终下标 pos */
-}
-
-function layerDragHideLine(d) {
-  if (d.line && d.line.parentNode) d.line.parentNode.removeChild(d.line);
-  d.line = null;
-}
-
-function layerDragEnd(d) {
-  if (!d) return;
-  if (d.timer) { clearTimeout(d.timer); d.timer = null; }
-  layerDragHideLine(d);
-  if (d.el) { d.el.classList.remove('dragging'); d.el.style.touchAction = ''; }
-  window.removeEventListener('pointermove', _layerDragMove);
-  window.removeEventListener('pointerup', _layerDragUp);
-  window.removeEventListener('pointercancel', _layerDragCancel);
-  window.removeEventListener('keydown', _layerDragKey);
-  window.removeEventListener('touchmove', _layerDragTouchMove);
-  if (_layerDrag === d) _layerDrag = null;
 }
 
 /* #21：行内重命名（Enter/失焦提交，Esc 取消；列表、弹窗、导出都读 L.name，天然同名；
@@ -5547,7 +5392,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107g';
+    var workerUrl = 'worker.js?v=1107h';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
