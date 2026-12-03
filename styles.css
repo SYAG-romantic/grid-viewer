@@ -495,13 +495,12 @@ box-shadow:0 3px 10px rgba(0,0,0,.18)}
 
 
 /* ---------- 图例（可拖动 / 可缩放） ---------- */
-/* 1107p：读数收进图例底部一行（1107o 的独立卡片已删），图例默认位置回到右下角
-   bottom 12px；卡片最小宽 190px，保证一行经纬度＋缩放级排得下（约 184px） */
+/* 1107r：读数行已彻底删除，图例最小宽回到 148px（1107p 之前原值）；默认位置右下角 bottom 12px */
 #legend{--ls:1;position:absolute;right:12px;bottom:12px;z-index:5;background:var(--glass);
   border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 22px rgba(0,0,0,.5);
-  overflow:hidden;min-width:190px;
+  overflow:hidden;min-width:148px;
   /* 默认宽度随屏幕自适应：笔记本缩小、大显示器自动放大；手动缩放后走内联尺寸 */
-  width:clamp(190px, 7.8vw, 260px);max-width:calc(100% - 24px);
+  width:clamp(148px, 7.8vw, 260px);max-width:calc(100% - 24px);
   display:flex;flex-direction:column;
   /* 折叠/展开时容器高度也平滑过渡（配合 .body 的 max-height 动画） */
   transition:height .26s cubic-bezier(.2,.8,.2,1)}
@@ -519,12 +518,15 @@ button.lvbtn:hover{color:var(--fg);background:var(--soft)}
 #legend button.lvbtn svg{width:calc(12px * var(--ls));height:calc(12px * var(--ls))}
 #legend .body{padding:calc(6px * var(--ls)) calc(12px * var(--ls)) calc(9px * var(--ls));
   overflow:auto;flex:1 1 auto;min-height:0;
-  /* 折叠动画：max-height + opacity 过渡（display 不能动画） */
-  max-height:200px;opacity:1;
+  /* 1107r：可见行数上限——默认 200px 且跟 --ls 同步（宽拖大时行变高、上限跟着涨，
+     不再固定 200px 把行裁进滚动区）；用户拖过高度后走内联 --lbh（见 view.js） */
+  max-height:var(--lbh, calc(200px * var(--ls)));opacity:1;
   transition:max-height .26s cubic-bezier(.2,.8,.2,1), opacity .2s ease,
              padding-top .26s cubic-bezier(.2,.8,.2,1), padding-bottom .26s cubic-bezier(.2,.8,.2,1)}
 #legend.fold .body{max-height:0;opacity:0;padding-top:0;padding-bottom:0;overflow:hidden}
 #legend.fold .lz{display:none}
+/* 拖动时关掉过渡，否则尺寸变化会滞后于指针（折叠/重置的动画不受影响） */
+#legend.lz-drag, #legend.lz-drag .body{transition:none}
 #legend .li{display:flex;align-items:center;gap:calc(8px * var(--ls));
   padding:calc(2.5px * var(--ls)) 0;font-size:calc(12.5px * var(--ls));
   color:var(--fg);white-space:nowrap}
@@ -546,13 +548,6 @@ button.lvbtn:hover{color:var(--fg);background:var(--soft)}
 #legend .lz-se:hover:after{border-color:var(--fg);opacity:1}
 #legend .lz:hover{background:rgba(91,143,245,.25)}
 #legend .lz-ne:hover,#legend .lz-nw:hover,#legend .lz-se:hover,#legend .lz-sw:hover{background:rgba(91,143,245,.18)}
-
-/* 图例底部读数行（1107p）：经纬度＋缩放级别收进图例卡片当底部一行，折叠时仍可见
-   （在 .body 之后、非折叠区）；分隔线上边框同色，字号略小于正文、用次要文字色；平面无阴影无过渡 */
-#legendFoot{flex:0 0 auto;border-top:1px solid var(--line);padding:5px 12px 6px;
-  font-size:12px;line-height:1.5;color:var(--fg3);white-space:nowrap}
-#legendFoot #crLL{font-variant-numeric:tabular-nums;color:var(--fg)}
-#legendFoot .cr-dot{color:var(--fg3)}
 
 /* ---------- 弹窗 ---------- */
 /* 弹窗 8 方向拉伸手柄 */
