@@ -840,6 +840,7 @@ function makeLayer(ds, kind, skipCity) {
     azCol: null, bandCol: null, tiltCol: null, hgtCol: null, stypeCol: null,
     citySel: '*',
     filters: [],
+    cellSel: null,   /* 1107e 栅格模块：{col, val}，只显示该小区的采样点；与 filters 独立共存 */
     rowPass: null,   /* 筛选行级掩码：null=不过滤，否则 Uint8Array，1=通过筛选 */
     projected: false,
     crsFix: null,
@@ -1415,7 +1416,31 @@ function gridFill(L) {
   return GRID_MODES[L && L.bandMode ? L.bandMode : 'rsrp'].fill;
 }
 
+/* 行级过滤是否开启：用户筛选条件或小区单选任一存在即开启。
+   rebuildBuckets / 选区统计 / 场景统计等处的 hasFilter 关口统一走这里，
+   否则只有小区单选、没有筛选条件时关口会跳过 matchConds。 */
+function rowFilterOn(L) {
+  return !!((L.filters && L.filters.length) || (L && L.cellSel));
+}
+/* 小区单选用名称列缓存：ds.columnText 自带列缓存，层上再记一份引用与列名，
+   避免 matchConds 每行都做 indexOf 查列。 */
+function cellNameArr(L) {
+  if (!L || !L.cellSel || !L.ds) return null;
+  if (L._cellArr && L._cellArrCol === L.cellSel.col) return L._cellArr;
+  var a = null;
+  try { a = L.ds.columnText(L.cellSel.col); } catch (e) { a = null; }
+  L._cellArr = a;
+  L._cellArrCol = L.cellSel.col;
+  return a;
+}
+
 function matchConds(L, i) {
+  /* 小区单选（1107e 栅格模块）：与 L.filters 是两路独立的判定，互不覆盖。
+     先判小区再判筛选条件；清除单选只删 L.cellSel，原筛选一字不动。 */
+  if (L.cellSel) {
+    var ca = cellNameArr(L);
+    if (!ca || ca[i] !== L.cellSel.val) return false;
+  }
   for (var f = 0; f < L.filters.length; f++) {
     var ft = L.filters[f];
     if (ft.colIdx === undefined) {
@@ -1539,7 +1564,7 @@ function rebuildBuckets(L, skipGL) {
   for (bi = 0; bi < nb; bi++) { counts.push(0); pos.push(0); }
   var sel = [];
   var i;
-  var hasFilter = L.filters.length > 0;
+  var hasFilter = rowFilterOn(L);
   var bbuf = new Int8Array(n);   /* 每行档位缓存，避免第二遍重算 */
 
   for (i = 0; i < n; i++) {
