@@ -5403,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107n';
+    var workerUrl = 'worker.js?v=1107o';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -5489,6 +5489,38 @@ async function reprojectAll() {
   if (currentSel()) { try { applySelection(); } catch (e) { } }
 }
 
+/* 右下角实时经纬度＋缩放级别读数（1107o）：经纬度跟鼠标走，对外一律 WGS84
+   （帧坐标经 mercToWgs 回算，高德下是 GCJ-02 帧、必须换算回 WGS84，绝不显示火星坐标）；
+   鼠标离开地图后保留最后一次的值；打开页面先显示地图中心＋当前级别 */
+var _crLastPx = null, _crRaf = 0;
+function _crWrite(ll, zm) {
+  var a = document.getElementById('crLL'), b = document.getElementById('crZoom');
+  if (a) a.textContent = ll[0].toFixed(6) + ', ' + ll[1].toFixed(6);
+  if (b) b.textContent = '缩放 ' + Math.round(zm) + ' 级';
+}
+function _crUpdate() {
+  _crRaf = 0;
+  if (typeof map === 'undefined' || !map) return;
+  var c = null;
+  if (_crLastPx) { try { c = map.getCoordinateFromPixel(_crLastPx); } catch (e) { c = null; } }
+  if (!c) { try { c = map.getView().getCenter(); } catch (e) { c = null; } }
+  if (!c || !isFinite(c[0]) || !isFinite(c[1])) return;
+  var zm = map.getView().getZoom();
+  if (!isFinite(zm)) return;
+  _crWrite(mercToWgs(c[0], c[1]), zm);
+}
+function _crSchedule() { if (!_crRaf) _crRaf = requestAnimationFrame(_crUpdate); }
+function initCoordReadout() {
+  if (typeof map === 'undefined' || !map) return;
+  if (!document.getElementById('coordReadout')) return;
+  map.on('pointermove', function (evt) { _crLastPx = evt.pixel; _crSchedule(); });
+  var v = map.getView();
+  v.on('change:center', _crSchedule);
+  v.on('change:resolution', _crSchedule);
+  map.on('moveend', _crSchedule);
+  _crUpdate();
+}
+
 function boot() {
   initMap();
   bindLabelMapEvents();   /* 注记跟着地图平移/缩放刷新，必须在 initMap 之后 */
@@ -5510,6 +5542,7 @@ function boot() {
   var _vsBoot = readViewState();
   if (_vsBoot && _vsBoot.c && isFinite(_vsBoot.z)) applyMapView(_vsBoot);
   else { map.getView().setCenter(wgsMercToFrame(lonToMercX(87.6), latToMercY(43.8))); map.getView().setZoom(6); }   /* #3：默认中心是 WGS84 经纬度，高德下要换算成 GCJ 帧 */
+  initCoordReadout();   /* 1107o：右下角实时经纬度＋缩放级别，视图就位后再初填 */
 
   if (!STATE.tk) {
     setTimeout(function () {
@@ -5778,7 +5811,7 @@ function initStatsPanel() {
     if (gcc) gcc.onclick = function () { gcpClearCell(); };
     document.addEventListener('click', function (e) {
       var p = document.getElementById('gridCellPanel');
-      if (!p || p.style.display === 'none') return;
+      if (!p || !p.classList.contains('show')) return;
       /* 只响应真实用户点击：XLSX.writeFile 触发下载时会在 body 上合成一次 a.click()，
          那次点击也会冒泡到 document，目标不在面板里、会把面板误关。isTrusted 区分两者。 */
       if (!e.isTrusted) return;
@@ -5791,7 +5824,7 @@ function initStatsPanel() {
         if (path[k] && path[k].id === 'gridCellBtn') return;
       }
       if (e.target.closest && (e.target.closest('#gridCellPanel') || e.target.closest('#gridCellBtn'))) return;
-      p.style.display = 'none';
+      p.classList.remove('show');   /* 1107o：关闭走 .show，带淡出动画 */
     });
   }
   initStLayerDropdown();
@@ -6187,11 +6220,11 @@ function gcpSyncBtn() {
 function gcpTogglePanel() {
   var p = document.getElementById('gridCellPanel');
   if (!p) return;
-  if (p.style.display === 'none') {
-    p.style.display = '';
-    gcpOpen();
+  if (p.classList.contains('show')) {
+    p.classList.remove('show');
   } else {
-    p.style.display = 'none';
+    p.classList.add('show');
+    gcpOpen();
   }
 }
 function gcpOpen() {
