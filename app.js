@@ -606,7 +606,7 @@ function applyLayerSelection(L, field, values) {
     }
     try { txtArr = ds.columnText(field); } catch (e) { txtArr = null; }
   }
-  var hasFilter = !!(L.filters && L.filters.length);
+  var hasFilter = rowFilterOn(L);
   var idx = [];
   for (var i = 0; i < ds.n; i++) {
     if (hasFilter && !matchConds(L, i)) continue;
@@ -2347,7 +2347,8 @@ function layerUi(L) {
     gradeField: L.gradeField || null, gradeMethod: L.gradeMethod || null,
     gradeN: L.gradeN || null, gradeRamp: L.gradeRamp || null,
     gradeColors: L.gradeColors || null, gradeBreaks: L.gradeBreaks || null,
-    filters: cleanFilters(L.filters || [])
+    filters: cleanFilters(L.filters || []),
+    cellSel: L.cellSel ? { col: L.cellSel.col, val: L.cellSel.val } : null
   };
 }
 function applyLayerUi(L, ui) {
@@ -2389,6 +2390,16 @@ function applyLayerUi(L, ui) {
   /* 筛选条件：只恢复数据本身，不重建缓冲/桶——恢复流程里投影和重建在后面才跑，
      到时按 L.filters 自动生效（栅格 rebuildBuckets、工参 buildSiteColors 已含筛选口径） */
   L.filters = cleanFilters(ui.filters || []);
+  /* 1107e 栅格模块的小区单选：只在栅格层上恢复；列还在才恢复，列没了就丢弃，不影响原有筛选。
+     不写 L.nameCol：名称列只记在模块自己的 L._gcpNameCol 上（见 gcpNameCol），
+     写 L.nameCol 会改动图层属性弹窗「名称」页的下拉预填，属于既有行为。 */
+  if (L.kind === 'grid') {
+    if (ui.cellSel && ui.cellSel.col && ui.cellSel.val != null && L.ds && L.ds.columns.indexOf(ui.cellSel.col) >= 0) {
+      L.cellSel = { col: ui.cellSel.col, val: String(ui.cellSel.val) };
+    } else {
+      L.cellSel = null;
+    }
+  }
   refreshFilterMasks(L);   /* 工参行掩码 / 边界 _pass 此时已可算（只依赖 ds/props） */
   if (L.kind === 'site' && typeof buildSiteColors === 'function') buildSiteColors(L);
 }
@@ -3550,7 +3561,7 @@ function applySelection() {
     /* 地市/筛选与建桶同口径（rebuildBuckets）：桶已含这两层过滤，全量扫描要自己补上 */
     var cityOk = (L.citySel !== '*' && L.cityIdx);
     var cityWant = cityOk ? parseInt(L.citySel, 10) : -1;
-    var hasFilter = L.filters && L.filters.length > 0;
+    var hasFilter = rowFilterOn(L);
     var bfOn = !!(STATE.bandFilter && STATE.bandFilter.size);
     var n = L.ds.n;
     for (var i = 0; i < n; i++) {
@@ -5329,7 +5340,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107d';
+    var workerUrl = 'worker.js?v=1107e';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -5662,6 +5673,47 @@ function initStatsPanel() {
     if (currentSel()) { exportSelection(); return; }
     stExport(true);
   };
+  /* 栅格模块（1107e）：统计区里的按小区筛选 */
+  var gcb = document.getElementById('gridCellBtn');
+  if (gcb && !gcb._gcpInit) {
+    gcb._gcpInit = true;
+    gcb.onclick = function (e) { e.stopPropagation(); gcpTogglePanel(); };
+    var gcs = document.getElementById('gcpSearch');
+    if (gcs) {
+      var _gcpDeb = null;
+      gcs.oninput = function () {
+        if (_gcpDeb) clearTimeout(_gcpDeb);
+        _gcpDeb = setTimeout(function () { gcpRenderSug(); }, 150);
+      };
+      gcs.onkeydown = function (e) {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          var first = document.querySelector('#gcpSug .gcp-sug-it');
+          if (first) gcpSelectCell(first.textContent);
+        }
+      };
+      gcs.onfocus = function () { gcpRenderSug(); };
+    }
+    var gcc = document.getElementById('gcpClear');
+    if (gcc) gcc.onclick = function () { gcpClearCell(); };
+    document.addEventListener('click', function (e) {
+      var p = document.getElementById('gridCellPanel');
+      if (!p || p.style.display === 'none') return;
+      /* 只响应真实用户点击：XLSX.writeFile 触发下载时会在 body 上合成一次 a.click()，
+         那次点击也会冒泡到 document，目标不在面板里、会把面板误关。isTrusted 区分两者。 */
+      if (!e.isTrusted) return;
+      /* 不能只看 e.target.closest：点图层行/候选行时 onclick 里先重建了 innerHTML，
+         目标节点已脱离文档，closest 找不回面板、会误关。composedPath 是派发时算好的
+         原始路径，脱离后仍含面板。 */
+      var path = (e.composedPath && e.composedPath()) || [];
+      for (var k = 0; k < path.length; k++) {
+        if (path[k] === p) return;
+        if (path[k] && path[k].id === 'gridCellBtn') return;
+      }
+      if (e.target.closest && (e.target.closest('#gridCellPanel') || e.target.closest('#gridCellBtn'))) return;
+      p.style.display = 'none';
+    });
+  }
   initStLayerDropdown();
   document.addEventListener('click', function (e) {
     var list = document.getElementById('stList');
@@ -5681,6 +5733,271 @@ function initStLayerDropdown() {
     btn.setAttribute('aria-expanded', open ? 'true' : 'false');
   };
   document.addEventListener('click', function () { if (box.classList.contains('open')) close(); });
+}
+
+/* ---- 栅格模块：按小区筛选采样点（1107e） ---- */
+/* 小区单选存在 L.cellSel = {col, val} 上（data.js），与 L.filters 独立共存：
+   matchConds 里先判小区再判筛选条件；清除单选只删 cellSel，原筛选一字不动。
+   刷新走筛选页改筛选同一条路径：rebuildBuckets(L, true) → buildGridGLAsync → applySelection → 重绘。
+   单选＋清除，不做“最近选过的小区”列表（用户 2026-12-03 定）。 */
+var _gcp = { layerIdx: -1, loading: false };
+
+function gcpGridLayers() {
+  var out = [];
+  for (var i = 0; i < layers.length; i++) {
+    var L = layers[i];
+    if (L && L.ok && L.kind === 'grid' && L.visible && L.ds) out.push(i);
+  }
+  return out;
+}
+function gcpCurLayer() {
+  var L = layers[_gcp.layerIdx];
+  return (L && L.kind === 'grid') ? L : null;
+}
+/* 给栅格层解析名称列（建层时只给工参层设了 nameCol，栅格层这里现认；
+   小区名/CGI/ECI 任一种都行，列名不在别名表里就认不出来、等用户再补）。
+   列名只记在 L._gcpNameCol 上、不写 L.nameCol：写 L.nameCol 会改动图层属性弹窗
+   「名称」页的下拉预填（T.nameField 取 L.nameCol），属于既有行为，1107e 不碰。 */
+function gcpNameCol(L) {
+  if (!L || !L.ds) return null;
+  if (L._gcpNameCol) return L._gcpNameCol;
+  var c = null;
+  try {
+    if (typeof pickNameColumn === 'function') c = pickNameColumn(L.ds);
+    if (!c && typeof pickColumn === 'function') c = pickColumn(L.ds.columns, ALIAS.name);
+  } catch (e) { c = null; }
+  if (c) L._gcpNameCol = c;
+  return c || null;
+}
+/* 去重小区列表：懒加载、按层缓存（列文本走 ds.columnText 的列缓存）。
+   L._cellListMs 记本次构建耗时（毫秒，含 columnText），供测试与汇报核对。 */
+function gcpCellList(L) {
+  var col = gcpNameCol(L);
+  if (!col) return null;
+  if (L._cellList && L._cellListCol === col) return L._cellList;
+  var t0 = (typeof performance !== 'undefined' && performance.now) ? performance.now() : 0;
+  var arr = null;
+  try { arr = L.ds.columnText(col); } catch (e) { arr = null; }
+  if (!arr) return null;
+  var seen = {}, out = [];
+  for (var i = 0; i < arr.length; i++) {
+    var s = String(arr[i] == null ? '' : arr[i]).trim();
+    if (!s || seen[s]) continue;
+    seen[s] = 1; out.push(s);
+  }
+  out.sort();
+  L._cellList = out; L._cellListCol = col;
+  L._cellListMs = t0 ? Math.round(performance.now() - t0) : 0;
+  return out;
+}
+function gcpRenderLayers() {
+  var box = document.getElementById('gcpLayers');
+  if (!box) return;
+  var idxs = gcpGridLayers();
+  if (!idxs.length) {
+    box.innerHTML = '<div class="st-empty" style="padding:8px 10px">没有栅格图层</div>';
+    return;
+  }
+  var h = '';
+  idxs.forEach(function (li) {
+    var L = layers[li];
+    h += '<button type="button" class="gcp-layer' + (li === _gcp.layerIdx ? ' on' : '') + '" data-li="' + li + '">'
+      + '<span class="gcp-lnm">' + esc(L.name || '') + '</span>'
+      + '<span class="gcp-lct">' + (L.ds ? L.ds.n.toLocaleString('en-US') : 0) + ' 行' + (L.cellSel ? ' · 已筛小区' : '') + '</span></button>';
+  });
+  box.innerHTML = h;
+  Array.prototype.forEach.call(box.querySelectorAll('.gcp-layer'), function (b) {
+    b.onclick = function () { gcpSelectLayer(parseInt(b.getAttribute('data-li'), 10)); };
+  });
+}
+function gcpSelectLayer(li) {
+  var L = layers[li];
+  if (!L || L.kind !== 'grid') return;
+  _gcp.layerIdx = li;
+  var col = gcpNameCol(L);
+  var info = document.getElementById('gcpColInfo');
+  var inp = document.getElementById('gcpSearch');
+  if (inp) inp.value = (L.cellSel && L.cellSel.col === col) ? L.cellSel.val : '';
+  if (!col) {
+    if (info) info.textContent = '该栅格没有小区列，无法按小区筛选';
+    if (inp) inp.disabled = true;
+    gcpRenderSug();
+    gcpRenderStats();
+    gcpRenderLayers();
+    return;
+  }
+  if (inp) inp.disabled = false;
+  gcpRenderLayers();
+  gcpRenderStats();
+  var cached = (L._cellList && L._cellListCol === col);
+  if (cached) {
+    if (info) info.textContent = '按列：' + col + '（共 ' + L._cellList.length.toLocaleString('en-US') + ' 个小区）';
+    gcpRenderSug();
+    return;
+  }
+  if (info) info.textContent = '按列：' + col + '（正在读取小区列表…）';
+  _gcp.loading = true;
+  setTimeout(function () {
+    _gcp.loading = false;
+    var list = gcpCellList(L);
+    if (_gcp.layerIdx !== li) return;   /* 期间切了层，本次结果丢弃 */
+    if (info) {
+      info.textContent = list
+        ? '按列：' + col + '（共 ' + list.length.toLocaleString('en-US') + ' 个小区）'
+        : '按列：' + col + '（小区列表读取失败）';
+    }
+    gcpRenderSug();
+  }, 30);
+}
+function gcpRenderSug() {
+  var box = document.getElementById('gcpSug');
+  if (!box) return;
+  var L = gcpCurLayer();
+  var col = gcpNameCol(L);
+  if (!L || !col) { box.innerHTML = ''; return; }
+  var list = (L._cellList && L._cellListCol === col) ? L._cellList : null;
+  if (_gcp.loading || !list) { box.innerHTML = ''; return; }
+  var inp = document.getElementById('gcpSearch');
+  var kw = (inp ? inp.value : '').trim().toLowerCase();
+  var hits = [], total = 0, MAX = 50;
+  for (var i = 0; i < list.length; i++) {
+    if (!kw || list[i].toLowerCase().indexOf(kw) >= 0) {
+      total++;
+      if (hits.length < MAX) hits.push(list[i]);
+    }
+  }
+  if (!hits.length) {
+    box.innerHTML = '<div class="st-empty" style="padding:6px 10px">' + (kw ? '没有匹配的小区' : '该栅格没有小区') + '</div>';
+    return;
+  }
+  var h = '';
+  hits.forEach(function (v) {
+    h += '<div class="st-item gcp-sug-it">' + esc(v) + '</div>';
+  });
+  if (total > hits.length) h += '<div class="st-empty">共 ' + total + ' 个匹配，仅显示前 ' + hits.length + ' 个</div>';
+  box.innerHTML = h;
+  Array.prototype.forEach.call(box.querySelectorAll('.gcp-sug-it'), function (el) {
+    el.onclick = function () { gcpSelectCell(el.textContent); };
+  });
+}
+/* 所选小区的统计：只按选中行算（小区 ∩ 原有筛选 ∩ 地市，与图上实际显示的点同口径） */
+function gcpCellStats(L) {
+  if (!L || !L.cellSel || !L.ds) return null;
+  var ds = L.ds, n = ds.n;
+  var nameArr = cellNameArr(L);
+  if (!nameArr) return null;
+  var val = L.cellSel.val;
+  var rsrp = ds.num[L.rsrpCol] || null, sinr = ds.num[L.sinrCol] || null;
+  var hasF = L.filters && L.filters.length > 0;
+  var cityOk = (L.citySel !== '*' && L.cityIdx);
+  var cityWant = cityOk ? parseInt(L.citySel, 10) : -1;
+  var cnt = 0, sr = 0, nr = 0, ss = 0, ns = 0;
+  for (var i = 0; i < n; i++) {
+    if (nameArr[i] !== val) continue;
+    if (cityOk && L.cityIdx[i] !== cityWant) continue;
+    if (hasF && !matchConds(L, i)) continue;
+    cnt++;
+    if (rsrp && isFinite(rsrp[i])) { sr += rsrp[i]; nr++; }
+    if (sinr && isFinite(sinr[i])) { ss += sinr[i]; ns++; }
+  }
+  return { count: cnt, rsrp: nr ? sr / nr : null, sinr: ns ? ss / ns : null };
+}
+function gcpRenderStats() {
+  var box = document.getElementById('gcpStats');
+  if (!box) return;
+  var L = gcpCurLayer();
+  if (!L || !L.cellSel) { box.innerHTML = ''; return; }
+  var st = gcpCellStats(L);
+  if (!st) { box.innerHTML = ''; return; }
+  var h = '<div class="gcp-stat"><span>采样点数</span><b>' + st.count.toLocaleString('en-US') + '</b></div>'
+    + '<div class="gcp-stat"><span>RSRP 均值</span><b>' + (st.rsrp == null ? '—' : st.rsrp.toFixed(2) + ' dBm') + '</b></div>';
+  if (L.sinrCol) {
+    h += '<div class="gcp-stat"><span>SINR 均值</span><b>' + (st.sinr == null ? '—' : st.sinr.toFixed(2) + ' dB') + '</b></div>';
+  }
+  box.innerHTML = h;
+}
+/* 小区单选生效：与筛选页改筛选同一条刷新路径（先同步重建桶跳过 GL，再异步重建 GL）。
+   异步 GL 缓冲落地后再重绘：立即 scheduleDraw 会画到旧缓冲上（36 行残影），
+   Worker 回来后没人再触发重绘、画面就一直是旧的。走 applyFieldPop 同一条规矩。 */
+function gcpApplyCellSel(L) {
+  if (!L) return;
+  var _glJob = null;
+  if (L.ok && L.buckets) {
+    rebuildBuckets(L, true);   /* 桶里只剩选中小区的行：绘制/点选/统计/导出全部同口径 */
+    try { _glJob = buildGridGLAsync(L); } catch (e) { L.glOk = false; }
+    if (typeof currentSel === 'function' && currentSel() && typeof applySelection === 'function') applySelection();
+    renderLayerList();
+    if (typeof renderLegend === 'function') renderLegend();
+  }
+  scheduleCacheUi();
+  if (_glJob && _glJob.then) {
+    _glJob.then(function () { scheduleDraw(); }, function () { L.glOk = false; scheduleDraw(); });
+  } else {
+    scheduleDraw();
+  }
+}
+function gcpSelectCell(val) {
+  var L = gcpCurLayer();
+  var col = gcpNameCol(L);
+  if (!L || !col || val == null || val === '') return;
+  L.cellSel = { col: col, val: String(val) };
+  var inp = document.getElementById('gcpSearch');
+  if (inp) inp.value = String(val);
+  gcpRenderSug();
+  gcpApplyCellSel(L);
+  gcpRenderStats();
+  gcpRenderLayers();
+  gcpSyncBtn();
+}
+function gcpClearCell() {
+  var L = gcpCurLayer();
+  if (L && L.cellSel) {
+    L.cellSel = null;   /* 只删单选，原有 L.filters 一字不动 */
+    gcpApplyCellSel(L);
+  }
+  var inp = document.getElementById('gcpSearch');
+  if (inp) inp.value = '';
+  gcpRenderStats();
+  gcpRenderLayers();
+  gcpRenderSug();
+  gcpSyncBtn();
+}
+function gcpSyncBtn() {
+  var b = document.getElementById('gridCellBtn');
+  if (!b) return;
+  var on = false;
+  for (var i = 0; i < layers.length; i++) {
+    if (layers[i] && layers[i].kind === 'grid' && layers[i].cellSel) { on = true; break; }
+  }
+  b.classList.toggle('on', on);
+}
+function gcpTogglePanel() {
+  var p = document.getElementById('gridCellPanel');
+  if (!p) return;
+  if (p.style.display === 'none') {
+    p.style.display = '';
+    gcpOpen();
+  } else {
+    p.style.display = 'none';
+  }
+}
+function gcpOpen() {
+  var idxs = gcpGridLayers();
+  if (!idxs.length) {
+    _gcp.layerIdx = -1;
+    gcpRenderLayers();
+    var info0 = document.getElementById('gcpColInfo');
+    if (info0) info0.textContent = '没有栅格图层';
+    gcpRenderStats();
+    return;
+  }
+  if (idxs.indexOf(_gcp.layerIdx) < 0) {
+    var withSel = -1;
+    for (var k = 0; k < idxs.length; k++) { if (layers[idxs[k]].cellSel) { withSel = idxs[k]; break; } }
+    _gcp.layerIdx = withSel >= 0 ? withSel : idxs[0];
+  }
+  gcpSelectLayer(_gcp.layerIdx);
+  gcpSyncBtn();
 }
 
 function stEnsureLayer() {
@@ -5986,7 +6303,7 @@ function stCompute(sceneIdxs, done) {
         if (x < gx0 || x > gx1 || y < gy0 || y > gy1) continue;
         var cand = gidx.get(Math.floor((x - gx0) / cell) * 128 + Math.floor((y - gy0) / cell));
         if (!cand) continue;
-        if (g.filters && g.filters.length && !matchConds(g, w.i)) continue;   /* #12：场景统计也认栅格筛选 */
+        if (rowFilterOn(g) && !matchConds(g, w.i)) continue;   /* #12：场景统计也认栅格筛选；1107e：小区单选同理 */
         for (var ci = 0; ci < cand.length; ci++) {
           var sc = scenes[cand[ci]];
           if (x < sc.bbF[0] || x > sc.bbF[2] || y < sc.bbF[1] || y > sc.bbF[3]) continue;
