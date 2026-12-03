@@ -825,6 +825,7 @@ function drawAll() {
   if (STATE.pin) drawPin(ctx, t, w, h);
   if (STATE.hlCell) drawHlCell(ctx, t, w, h);
   drawSelRings(ctx, t, w, h, box);
+  drawGcpHl(ctx, t, w, h, box);
 }
 
 /* 搜索命中小区红框：持久显示，点清除才消失 */
@@ -931,6 +932,21 @@ function drawSelRings(c, t, w, h, box) {
         strokeSiteHl(c, L, idx[k2], t, w, h);
       }
     }
+  }
+}
+
+
+/* 栅格模块联动工参的高亮圈（1107j）：每个匹配到的工参行画一个搜索同款圈。
+   与选择页 drawSelRings 同画法（strokeSiteHl，深红 4px），但不看图层勾选/地市筛选，
+   状态存在各工参层的 L.gcpHlIdx 里，与搜索 STATE.hlCell、选择 L.selIdx 分开。 */
+function drawGcpHl(c, t, w, h, box) {
+  for (var li = 0; li < layers.length; li++) {
+    var L = layers[li];
+    if (!L || !L.ok || L.kind !== 'site') continue;
+    var idx = L.gcpHlIdx;
+    if (!idx || !idx.length) continue;
+    if (!L.mx || !L.my) continue;   /* 未投影时无内容可画，下一帧补画 */
+    for (var k = 0; k < idx.length; k++) strokeSiteHl(c, L, idx[k], t, w, h);
   }
 }
 
@@ -3422,6 +3438,14 @@ function anyLabelOn() {
   }
   return false;
 }
+/* 1107j：是否有栅格联动注记聚焦（任一工参层有匹配行下标） */
+function gcpLabelFocus() {
+  for (var i = 0; i < layers.length; i++) {
+    var L = layers[i];
+    if (L && L.kind === 'site' && L.gcpHlIdx && L.gcpHlIdx.length) return true;
+  }
+  return false;
+}
 function drawLabels() {
   var cv = document.getElementById('labelCanvas');
   if (!cv) return;
@@ -3434,9 +3458,12 @@ function drawLabels() {
   var ctx = cv.getContext('2d');
   ctx.setTransform(_ldpr, 0, 0, _ldpr, 0, 0);
   ctx.clearRect(0, 0, W, H);
-  if (!map || !anyLabelOn()) return;
+  /* 1107j 注记聚焦：栅格模块选了小区时，只画匹配到的工参行；
+     聚焦时无视注记开关与 14 级阈值，开关关着也显示这一个。 */
+  var _gcpFocus = gcpLabelFocus();
+  if (!map || (!anyLabelOn() && !_gcpFocus)) return;
   var zoom = map.getView().getZoom();
-  if (zoom < LABEL_MIN_ZOOM) return;
+  if (zoom < LABEL_MIN_ZOOM && !_gcpFocus) return;
   var extent = map.getView().calculateExtent(map.getSize());
   // extent 是墨卡托坐标 [minx, miny, maxx, maxy]
   ctx.font = '11px -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif';
@@ -3533,8 +3560,15 @@ function drawLabels() {
       continue;
     }
     if (L.kind !== 'site' || !L.mx || !L.my || !L.nameCol) continue;
+    /* 1107j 注记聚焦：本层有聚焦行时只画聚焦行（无视注记开关/分组/地市/筛选）；
+       无聚焦行且开关关着整层跳过。图层未勾选仍不画注记（只放开注记开关，不放开显隐）。 */
+    var _focusSet = null;
+    if (_gcpFocus && L.gcpHlIdx && L.gcpHlIdx.length) {
+      _focusSet = {};
+      for (var _fi = 0; _fi < L.gcpHlIdx.length; _fi++) _focusSet[L.gcpHlIdx[_fi]] = 1;
+    }
     /* 4G/5G 注记开关 */
-    if (!L.labelOn) continue;
+    if (!_focusSet && !L.labelOn) continue;
     /* 图例点选过滤：只画目标分组，其余行跳过（先按本层分组建允许表，行循环里 O(1) 判） */
     var _lbAllow = null;
     if (STATE.siteGroupFilter.size) {
@@ -3543,10 +3577,10 @@ function drawLabels() {
       for (var _gi2 = 0; _gi2 < (L.colorGroups || []).length; _gi2++) {
         if (STATE.siteGroupFilter.has(L.colorGroups[_gi2].key)) { _lbAllow[_gi2] = 1; _anyLb = true; }
       }
-      if (!_anyLb) continue;   /* 该层没有选中的分组，整层跳过 */
+      if (!_focusSet && !_anyLb) continue;   /* 该层没有选中的分组，整层跳过 */
     }
     /* 地市筛选：扇区已被 shader 过滤，注记也要跟着过滤，否则别的城市名字还挂在图上 */
-    if (L.citySel === 'none') continue;
+    if (!_focusSet && L.citySel === 'none') continue;
     var _csIdx = (L.citySel && L.citySel !== '*') ? parseInt(L.citySel, 10) : -1;
     var mx = L.mx, my = L.my, n = L.ds.n;
     var nameCol = L.nameCol;
@@ -3558,9 +3592,10 @@ function drawLabels() {
     /* 频段模式：注记锚点/颜色按每行频段走（与绘制同口径） */
     var _bandKeysL = (siteUseBand(L) && L.bandCol && typeof buildBandInfo === 'function') ? buildBandInfo(L) : null;
     for (var i = 0; i < n && drawn < LABEL_MAX; i++) {
-      if (_csIdx >= 0 && L.cityIdx && L.cityIdx[i] !== _csIdx) continue;
-      if (L.rowPass && !L.rowPass[i]) continue;   /* 被筛选掉的行不画注记 */
-      if (_lbAllow && L._grpOf && !_lbAllow[L._grpOf[i]]) continue;
+      if (_focusSet && !_focusSet[i]) continue;
+      if (!_focusSet && _csIdx >= 0 && L.cityIdx && L.cityIdx[i] !== _csIdx) continue;
+      if (!_focusSet && L.rowPass && !L.rowPass[i]) continue;   /* 被筛选掉的行不画注记 */
+      if (!_focusSet && _lbAllow && L._grpOf && !_lbAllow[L._grpOf[i]]) continue;
       var x = mx[i], y = my[i];
       if (x < extent[0] || x > extent[2] || y < extent[1] || y > extent[3]) continue;
       var nm = L._nameArr ? L._nameArr[i] : (_sarr ? _sarr[i] : L.ds.value(i, nameCol));
