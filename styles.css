@@ -495,7 +495,9 @@ box-shadow:0 3px 10px rgba(0,0,0,.18)}
 
 
 /* ---------- 图例（可拖动 / 可缩放） ---------- */
-#legend{--ls:1;position:absolute;right:12px;bottom:12px;z-index:5;background:var(--glass);
+/* 1107o：默认位置为右下角读数卡片让位（bottom 12px -> 71px = 读数卡片约 51px 高 + 8px 间距 + 12px 底边距）；
+   已存拖动位置（legend_box_v3）不受影响，重置后回到这个新默认位置 */
+#legend{--ls:1;position:absolute;right:12px;bottom:71px;z-index:5;background:var(--glass);
   border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 22px rgba(0,0,0,.5);
   overflow:hidden;min-width:148px;
   /* 默认宽度随屏幕自适应：笔记本缩小、大显示器自动放大；手动缩放后走内联尺寸 */
@@ -544,6 +546,14 @@ button.lvbtn:hover{color:var(--fg);background:var(--soft)}
 #legend .lz-se:hover:after{border-color:var(--fg);opacity:1}
 #legend .lz:hover{background:rgba(91,143,245,.25)}
 #legend .lz-ne:hover,#legend .lz-nw:hover,#legend .lz-se:hover,#legend .lz-sw:hover{background:rgba(91,143,245,.18)}
+
+/* 右下角实时经纬度＋缩放级别读数（1107o）：固定在右下角（图例默认位置为它让位）。
+   背景/边框/圆角/字号跟图例卡片同一套，但平面：无阴影、无过渡、无悬浮变化 */
+#coordReadout{position:absolute;right:12px;bottom:12px;z-index:5;background:var(--glass);
+  border:1px solid var(--line);border-radius:10px;padding:6px 12px;
+  font-size:12.5px;line-height:1.5;color:var(--fg);white-space:nowrap}
+#coordReadout #crLL{font-variant-numeric:tabular-nums}
+#coordReadout #crZoom{font-size:12px;color:var(--fg3)}
 
 /* ---------- 弹窗 ---------- */
 /* 弹窗 8 方向拉伸手柄 */
@@ -692,20 +702,28 @@ html.light #btnTheme .ic-sun{display:block}
 .st-item .st-city{color:var(--fg3);font-size:11.5px;margin-right:6px}
 .st-item.on .st-city{color:rgba(255,255,255,.75)}
 .st-empty{padding:14px 10px;color:var(--fg3);font-size:12.5px;text-align:center}
-/* 栅格模块（1107e）：统计区里的按小区筛选面板。平面、无动画 */
-#gridCellPanel{position:absolute;top:38px;right:0;width:320px;max-height:430px;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:8px;z-index:21;box-shadow:0 8px 24px rgba(0,0,0,.3)}
+/* 栅格模块（1107e）：统计区里的按小区筛选面板。1107o：开合与格式统一为顶栏下拉同款
+   （.show + opacity/transform 过渡 + 关闭时 visibility 延迟，与 #toolPanel/#tkPop/#popup/#fieldPop 同机制；
+   盒子用 var(--popbg)＋毛玻璃，与 #jumpResults/#stList 同款） */
+#gridCellPanel{position:absolute;top:38px;right:0;width:320px;max-height:430px;overflow:auto;
+  background:var(--popbg);backdrop-filter:blur(10px) saturate(1.3);-webkit-backdrop-filter:blur(10px) saturate(1.3);
+  border:1px solid var(--line);border-radius:8px;z-index:21;box-shadow:0 8px 24px rgba(0,0,0,.3);
+  opacity:0;transform:translateY(6px) scale(.97);visibility:hidden;pointer-events:none;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
+#gridCellPanel.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
+  transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
 .gcp-layer{display:flex;align-items:center;gap:8px;width:100%;text-align:left;padding:6px 10px;border:0;background:transparent;color:var(--fg);font-size:12.5px;cursor:pointer;border-radius:6px}
 .gcp-layer:hover{background:var(--hover)}
 .gcp-layer.on{background:var(--soft);color:var(--accent)}
 .gcp-lnm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .gcp-lct{color:var(--fg3);font-size:11.5px;white-space:nowrap}
 .gcp-searchrow{display:flex;gap:6px;padding:6px 10px 2px}
-.gcp-searchrow input{flex:1;min-width:0;height:30px;font-size:12px;border:1px solid var(--line);border-radius:8px;background:var(--glass);color:var(--fg);padding:0 8px;outline:none}
+.gcp-searchrow input{flex:1;min-width:0;height:30px;font-size:12.5px;border:1px solid var(--line);border-radius:8px;background:var(--glass);color:var(--fg);padding:0 8px;outline:none}
 .gcp-searchrow input:disabled{opacity:.5}
-.gcp-searchrow button{flex:0 0 auto;height:30px;padding:0 10px;font-size:12px;color:var(--fg2);background:var(--soft);border:1px solid var(--line);border-radius:8px;cursor:pointer}
+.gcp-searchrow button{flex:0 0 auto;height:30px;padding:0 10px;font-size:12.5px;color:var(--fg2);background:var(--soft);border:1px solid var(--line);border-radius:8px;cursor:pointer}
 .gcp-searchrow button:hover{background:var(--hover)}
-.gcp-hint{padding:4px 12px 0;font-size:12px;color:var(--fg3)}
-.gcp-stat{display:flex;justify-content:space-between;gap:8px;padding:3px 12px;font-size:12.5px;color:var(--fg)}
+.gcp-hint{padding:4px 10px 0;font-size:12px;color:var(--fg3)}
+.gcp-stat{display:flex;justify-content:space-between;gap:8px;padding:7px 10px;font-size:12.5px;color:var(--fg)}
 .gcp-stat span{color:var(--fg3)}
 .gcp-stat b{font-weight:600;font-variant-numeric:tabular-nums}
 #gcpStats{padding:2px 0 10px}
