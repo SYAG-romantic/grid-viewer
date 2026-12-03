@@ -2929,7 +2929,9 @@ function setPin(lon, lat) {
 /* ---- 图例拖动 / 缩放 ---- */
 var legendBox = { l: null, t: null, w: null, h: null };
 
-/* 图例内容随尺寸等比缩放：以默认宽度 172px 为基准算系数 */
+/* 图例内容随尺寸等比缩放：以默认宽度 172px 为基准算系数
+   1107r：钳制 [0.85, 2.4] 只是兜底——宽度可拖范围已限在 [148, 412]（k∈[0.86, 2.40)），
+   正常拖动到不了钳制点，图标全程跟框走 */
 function applyLegendScale() {
   var el = document.getElementById('legend');
   if (!el) return;
@@ -2960,7 +2962,25 @@ function initLegendBox() {
     handleEls[d] = h;
   });
 
-  var MINW = 148, MINH = 62, EDGE = 4;
+  /* 1107r：宽度钳制与 CSS 同一套（min-width:148px）＋上限 412px（--ls=2.4 的分界，
+     再宽图标也不再跟着变）；窄屏再按图宽 60% 收紧，防止桌面拖宽的值在手机上复原成巨卡。
+     高度不再是盒子高：legendBox.h 改为 .body 可见行高上限（--lbh），盒子高度跟内容走；
+     旧存档的 h 是盒子高、复用为上限也无害（大了只显示全部行、不留白，小了行滚动、不裁切）。 */
+  var MINW = 148, MAXW = 412, EDGE = 4;
+  var bodyEl = document.getElementById('legendBody');
+  function maxWAllowed() {
+    var W = wrap.clientWidth || 0;
+    return Math.max(MINW, Math.min(MAXW, Math.floor(W * 0.6), W - EDGE * 2));
+  }
+  /* 一行在当前缩放下的高度（行上下 padding 2.5px + 字 12.5px×1.5 行高），作上限的下限 */
+  function minCap() {
+    var k = el.getBoundingClientRect().width / 172;
+    if (!isFinite(k) || k <= 0) k = 1;
+    return Math.max(30, Math.ceil(24 * k));
+  }
+  function applyBodyCap() {
+    el.style.setProperty('--lbh', (legendBox.h !== null && isFinite(legendBox.h)) ? Math.round(legendBox.h) + 'px' : '');
+  }
   /* 键名带版本：默认尺寸调整后丢弃旧的保存值，避免沿用旧宽度。
      v3：默认宽度改为随屏幕自适应（7.8vw），丢弃 v2 的固定 172px 存档 */
   var BOX_KEY = 'legend_box_v3';
@@ -2975,14 +2995,13 @@ function initLegendBox() {
     }
   } catch (e) { }
 
-  function unfoldedHeight() {
-    return (legendBox.h !== null && !el.classList.contains('fold')) ? legendBox.h + 'px' : '';
-  }
   function applyBox() {
     if (legendBox.l !== null) { el.style.left = legendBox.l + 'px'; el.style.right = 'auto'; }
     if (legendBox.t !== null) { el.style.top = legendBox.t + 'px'; el.style.bottom = 'auto'; }
     if (legendBox.w !== null) el.style.width = legendBox.w + 'px';
-    el.style.height = unfoldedHeight();
+    /* 1107r：盒子高度跟内容走（不设 inline height），只设 .body 上限 --lbh；
+       折叠时 .body 的 max-height:0 规则（特异度更高）盖过 --lbh，展开即恢复 */
+    applyBodyCap();
     applyLegendScale();
   }
   function saveBox() { lsSet(BOX_KEY, JSON.stringify(legendBox)); }
@@ -2992,7 +3011,8 @@ function initLegendBox() {
     legendBox = { l: null, t: null, w: null, h: null };
     el.style.left = ''; el.style.top = '';
     el.style.right = ''; el.style.bottom = '';
-    el.style.width = ''; el.style.height = '';
+    el.style.width = '';
+    el.style.removeProperty('--lbh');
     applyLegendScale();
     saveBox();
   }
@@ -3002,7 +3022,23 @@ function initLegendBox() {
     if (!W || !H) return;
     var r = el.getBoundingClientRect();
     if (!r.width || !r.height) return;
-    if (legendBox.l === null) return;      /* 仍是 CSS 右下角锚定，天然在图内 */
+
+    /* 1107r：先限尺寸（无论是否已拖过位置、无论是否折叠——折叠时标题栏仍占宽，
+       桌面拖宽的存档值在手机上复原时，以前这里直接 return，导致 400px 宽的图例
+       在 390px 屏上占 94% 宽；上限 --lbh 折叠时被 max-height:0 盖过，设了也无害） */
+    var maxW = maxWAllowed();
+    if (r.width > maxW) {
+      legendBox.w = maxW;
+      el.style.width = maxW + 'px';
+      r = el.getBoundingClientRect();
+    }
+    var capMax = Math.max(minCap(), H - EDGE * 2);
+    if (legendBox.h !== null && legendBox.h > capMax) {
+      legendBox.h = capMax;
+      applyBodyCap();
+      r = el.getBoundingClientRect();
+    }
+    if (legendBox.l === null) { applyLegendScale(); return; }   /* 仍是 CSS 右下角锚定，天然在图内 */
 
     var o = wrap.getBoundingClientRect();
     var l = r.left - o.left, t = r.top - o.top;
@@ -3013,22 +3049,10 @@ function initLegendBox() {
       return;
     }
 
-    /* 先限尺寸，再限位置，保证整体落在图内 */
-    var w = r.width, h = r.height;
-    if (!el.classList.contains('fold')) {
-      if (w > W - EDGE * 2) {
-        w = Math.max(MINW, W - EDGE * 2);
-        legendBox.w = w;
-        el.style.width = w + 'px';
-      }
-      if (h > H - EDGE * 2) {
-        h = Math.max(MINH, H - EDGE * 2);
-        legendBox.h = h;
-        el.style.height = h + 'px';
-      }
-    }
-    var maxX = Math.max(EDGE, W - w);
-    var maxY = Math.max(EDGE, H - h);
+    /* 再限位置，保证整体落在图内 */
+    var w2 = r.width, h2 = r.height;
+    var maxX = Math.max(EDGE, W - w2);
+    var maxY = Math.max(EDGE, H - h2);
     var nl = Math.max(EDGE, Math.min(l, maxX));
     var nt = Math.max(EDGE, Math.min(t, maxY));
     if (nl !== l) { legendBox.l = nl; el.style.left = nl + 'px'; }
@@ -3056,9 +3080,13 @@ function initLegendBox() {
     el.style.bottom = 'auto';
     if (drag.mode === 'resize') {
       el.style.width = r.width + 'px';
-      el.style.height = r.height + 'px';
       legendBox.w = r.width;
-      legendBox.h = r.height;
+      /* 1107r：只有带竖直分量的拖动才把当前 .body 高度存为上限——纯横向拖动不动上限，
+         默认上限（200px×--ls）继续跟宽度自动缩放，行数不变；已设上限时 Shift 等比才跟着走 */
+      if (drag.dir.indexOf('s') >= 0 || drag.dir.indexOf('n') >= 0) {
+        legendBox.h = bodyEl.getBoundingClientRect().height;
+        applyBodyCap();
+      }
     }
     legendBox.l = l;
     legendBox.t = t;
@@ -3080,6 +3108,7 @@ function initLegendBox() {
       w0: r.width, h0: r.height
     };
     moved = false;
+    el.classList.add('lz-drag');   /* 1107r：拖动时关掉尺寸过渡，否则跟不上指针 */
     document.body.style.cursor = (mode === 'move') ? 'move' : CURSOR[dir];
     if (e.target.setPointerCapture && e.pointerId !== undefined) {
       try { e.target.setPointerCapture(e.pointerId); } catch (er) { }
@@ -3117,7 +3146,7 @@ function initLegendBox() {
         drag.folded = false;
         var hBefore = el.getBoundingClientRect().height;
         el.classList.remove('fold');
-        el.style.height = (legendBox.h !== null) ? legendBox.h + 'px' : '';
+        /* 1107r：盒子高度跟内容走，不设 inline height；--lbh 已在 applyBox 时设好 */
         var hAfter = el.getBoundingClientRect().height;
         drag.t0 -= (hAfter - hBefore);      /* 展开时让下边界不动，避免跳动 */
       }
@@ -3136,37 +3165,55 @@ function initLegendBox() {
     var d = drag.dir;
     var hasE = d.indexOf('e') >= 0, hasW = d.indexOf('w') >= 0;
     var hasS = d.indexOf('s') >= 0, hasN = d.indexOf('n') >= 0;
-    var w0 = drag.w0, h0 = drag.h0;
+    var w0 = drag.w0;
+    /* 1107r：高度语义改掉——drag.h0 只是拖动开始时的盒子高（Shift 比例已不用它）；
+       真正改的是 .body 可见行高上限（--lbh），初值取当前 .body 渲染高度 */
+    var cap0 = (drag.cap0 !== undefined) ? drag.cap0 : bodyEl.getBoundingClientRect().height;
+    drag.cap0 = cap0;
     var wantW = w0 + (hasE ? dx : 0) - (hasW ? dx : 0);
-    var wantH = h0 + (hasS ? dy : 0) - (hasN ? dy : 0);
+    var wantCap = cap0 + (hasS ? dy : 0) - (hasN ? dy : 0);
 
     if (e.shiftKey) {
       var sx = (hasE || hasW) ? wantW / w0 : null;
-      var sy = (hasS || hasN) ? wantH / h0 : null;
+      var sy = (hasS || hasN) ? wantCap / cap0 : null;
       var s = (sx !== null && sy !== null) ? Math.max(sx, sy) : (sx !== null ? sx : sy);
-      if (isFinite(s) && s > 0) { wantW = w0 * s; wantH = h0 * s; }
+      if (isFinite(s) && s > 0) { wantW = w0 * s; wantCap = cap0 * s; }
     }
 
-    wantW = Math.max(MINW, wantW);
-    wantH = Math.max(MINH, wantH);
+    var maxW = maxWAllowed();
+    wantW = Math.max(MINW, Math.min(maxW, wantW));
+    wantCap = Math.max(minCap(), wantCap);
 
     var l = hasW ? drag.l0 + (w0 - wantW) : drag.l0;
-    var t = hasN ? drag.t0 + (h0 - wantH) : drag.t0;
+    if (hasW && l < EDGE) { l = EDGE; wantW = Math.max(MINW, Math.min(maxW, drag.l0 + w0 - EDGE)); }
+    if (l + wantW > W - EDGE) wantW = Math.max(MINW, W - EDGE - l);
 
-    if (hasW && l < EDGE) { l = EDGE; wantW = drag.l0 + w0 - EDGE; }
-    if (hasN && t < EDGE) { t = EDGE; wantH = drag.t0 + h0 - EDGE; }
-    if (l + wantW > W - EDGE) wantW = W - EDGE - l;
-    if (t + wantH > H - EDGE) wantH = H - EDGE - t;
-    wantW = Math.max(MINW, wantW);
-    wantH = Math.max(MINH, wantH);
-
+    /* 先落宽度，再按需落上限：带竖直分量才改上限；纯横向不动上限（默认上限自带 --ls 缩放），
+       纯横向 + Shift 等比且上限已设时，上限跟着同比例走；上限未设时不用管 */
+    var hBefore = el.getBoundingClientRect().height;
     el.style.width = Math.round(wantW) + 'px';
-    el.style.height = Math.round(wantH) + 'px';
+    legendBox.w = Math.round(wantW);
+    if (hasS || hasN) {
+      legendBox.h = Math.round(wantCap);
+      applyBodyCap();
+    } else if (e.shiftKey && legendBox.h !== null) {
+      /* 纯横向 + Shift：上限按拖动开始时的值同比例走（不能拿当前 body 高算，内容比上限矮时会算错） */
+      if (drag.capStart === undefined) drag.capStart = legendBox.h;
+      legendBox.h = Math.round(drag.capStart * (wantW / w0));
+      applyBodyCap();
+    }
+    applyLegendScale();
+    var hAfter = el.getBoundingClientRect().height;
+    var t = hasN ? drag.t0 + (hBefore - hAfter) : drag.t0;
+    if (hasN && t < EDGE) t = EDGE;   /* 顶到上沿就钉住，盒子改为向下长 */
+    if (hasS && !hasN && t + hAfter > H - EDGE) {
+      var over = (t + hAfter) - (H - EDGE);
+      legendBox.h = Math.max(minCap(), Math.round(legendBox.h - over));
+      applyBodyCap();
+      hAfter = el.getBoundingClientRect().height;
+    }
     el.style.left = Math.round(l) + 'px';
     el.style.top = Math.round(t) + 'px';
-    legendBox.w = Math.round(wantW);
-    legendBox.h = Math.round(wantH);
-    applyLegendScale();
     legendBox.l = Math.round(l);
     legendBox.t = Math.round(t);
   });
@@ -3176,13 +3223,13 @@ function initLegendBox() {
     var wasDrag = moved, mode = drag.mode;
     drag = null;
     document.body.style.cursor = '';
+    el.classList.remove('lz-drag');
     if (wasDrag) {
       clampToMap();
       saveBox();
     } else if (mode === 'move') {
-      /* 没拖动 = 点击标题栏 → 折叠 / 展开（不改动锚定方式） */
+      /* 没拖动 = 点击标题栏 → 折叠 / 展开（不改动锚定方式；盒子高度跟内容走） */
       el.classList.toggle('fold');
-      el.style.height = unfoldedHeight();
     }
   });
 
@@ -3208,7 +3255,7 @@ function syncLegendFold() {
   if (legendHadData === hasData) return;
   legendHadData = hasData;
   el.classList.toggle('fold', !hasData);
-  el.style.height = (legendBox.h !== null && hasData) ? legendBox.h + 'px' : '';
+  /* 1107r：盒子高度跟内容走，展开即按 --lbh（applyBox 时已设）显示，不设 inline height */
 }
 
 /* 重建所有工参图层的 GL 缓冲（切换过滤条件后必须重建，因为顶点是按过滤裁剪生成的） */
