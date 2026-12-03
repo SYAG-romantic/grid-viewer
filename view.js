@@ -3471,6 +3471,9 @@ function drawLabels() {
   var drawn = 0;
   var placed = [];
   var res = map.getView().getResolution() || 1; // 米/像素
+  /* 1107m：注记锚点 cos(纬度)——与扇区绘制同口径。GL 绘制用视野框中心纬度、
+     高亮/拾取用 viewCosLat()（视图中心纬度），两者数值相同（框中心即视图中心）。 */
+  var _cosLb = (typeof viewCosLat === 'function') ? viewCosLat() : 0.72;
   for (var li = 0; li < layers.length && drawn < LABEL_MAX; li++) {
     var L = layers[li];
     if (!L.visible || !L.ok) continue;
@@ -3603,6 +3606,8 @@ function drawLabels() {
       nm = String(nm);
       // 贴边：锚点 = 该行实际绘制半径 + 小间隙（宏站 6 米 / 室分 5 米），文字紧贴扇区边缘；
       // 频段模式按频段半径（700M 120 / A 频段 40 等），不再用制式固定距离——旧值会压扇面或飘远
+      // 1107m：_dist 是地面米，mx/my 是墨卡托米，必须除 cos(纬度) 再加，否则 1107b #1
+      // 把扇区改成真实地面米后注记落在扇面里（43.8° 时 4G 字在 62 米处、扇区边在 80 米处）
       var _sv = stypeArr ? stypeArr[i] : '';
       var _isIndoor = typeof _sv === 'string' && /室分|室内/.test(_sv);
       var _is5gLb = (L.rat === '5G');
@@ -3615,8 +3620,9 @@ function drawLabels() {
       var _dist = _rM + (_isIndoor ? 5 : 6);
       var az = azArr ? azArr[i] : 0;
       var rad = (az || 0) * Math.PI / 180;
-      var lx = x + Math.sin(rad) * _dist;
-      var ly = y + Math.cos(rad) * _dist;
+      var _distMc = _dist / _cosLb;   /* 1107m：地面米→墨卡托米，与扇区绘制同口径 */
+      var lx = x + Math.sin(rad) * _distMc;
+      var ly = y + Math.cos(rad) * _distMc;
       var px = map.getPixelFromCoordinate([lx, ly]);
       if (!px) continue;
       // 按方位角决定对齐：东向左对齐（向右延伸），西向右对齐（向左延伸），南北居中
