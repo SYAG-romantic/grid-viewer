@@ -5392,7 +5392,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107h';
+    var workerUrl = 'worker.js?v=1107i';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -5839,7 +5839,9 @@ function gcpNameCol(L) {
   return c || null;
 }
 /* 去重小区列表：懒加载、按层缓存（列文本走 ds.columnText 的列缓存）。
-   L._cellListMs 记本次构建耗时（毫秒，含 columnText），供测试与汇报核对。 */
+   同一趟扫描顺带记每个小区的经纬度包围盒（L._cellBbox，WGS84 度数，
+   1107i 选小区后自动缩放用），选小区时只查缓存、不再全表扫。
+   L._cellListMs 记本次构建耗时（毫秒，含 columnText 与包围盒累加），供测试与汇报核对。 */
 function gcpCellList(L) {
   var col = gcpNameCol(L);
   if (!col) return null;
@@ -5848,16 +5850,42 @@ function gcpCellList(L) {
   var arr = null;
   try { arr = L.ds.columnText(col); } catch (e) { arr = null; }
   if (!arr) return null;
-  var seen = {}, out = [];
+  var lonA = (L.ds.num && L.lonCol) ? L.ds.num[L.lonCol] : null;
+  var latA = (L.ds.num && L.latCol) ? L.ds.num[L.latCol] : null;
+  var seen = {}, out = [], bb = {};
   for (var i = 0; i < arr.length; i++) {
     var s = String(arr[i] == null ? '' : arr[i]).trim();
+    if (lonA && latA) {
+      var lo = lonA[i], la = latA[i];
+      if (isFinite(lo) && isFinite(la)) {
+        var b = bb[s];
+        if (!b) bb[s] = [lo, la, lo, la];
+        else {
+          if (lo < b[0]) b[0] = lo;
+          if (la < b[1]) b[1] = la;
+          if (lo > b[2]) b[2] = lo;
+          if (la > b[3]) b[3] = la;
+        }
+      }
+    }
     if (!s || seen[s]) continue;
     seen[s] = 1; out.push(s);
   }
   out.sort();
   L._cellList = out; L._cellListCol = col;
+  L._cellBbox = bb; L._cellBboxCol = col;
   L._cellListMs = t0 ? Math.round(performance.now() - t0) : 0;
   return out;
+}
+/* 某小区的采样点经纬度包围盒 [minLon, minLat, maxLon, maxLat]（WGS84 度数），
+   只查 gcpCellList 同趟建好的缓存；未建或该小区 0 行时返回 null，
+   调用方不移图、不报错（不现扫，避免 1500 万行时选小区卡住）。 */
+function gcpCellBbox(L, val) {
+  if (!L || !L.ds || val == null) return null;
+  var col = gcpNameCol(L);
+  if (!col || !L._cellBbox || L._cellBboxCol !== col) return null;
+  var b = L._cellBbox[String(val)];
+  return b ? b.slice() : null;
 }
 function gcpRenderLayers() {
   var box = document.getElementById('gcpLayers');
@@ -6005,6 +6033,31 @@ function gcpApplyCellSel(L) {
     scheduleDraw();
   }
 }
+/* 选小区后自动缩放到该小区采样点所在区域（1107i）：
+   包围盒是 WGS84 经纬度 → WGS84 墨卡托 → frameBboxOf 换算到当前底图帧再 fit，
+   高德下绝不直接拿原始墨卡托 fit（会偏 260–300 米，1106j–1106o 同类 bug）。
+   包围盒退化（地面宽高都 < 50 米，如只有一个点）时改为以该点为中心缩放到 17 级。
+   只在用户主动选小区时调用（gcpSelectCell，联想点选与回车都走它）；
+   面板打开/切层/刷新恢复/清除都不调。 */
+function gcpZoomToCell(L, duration) {
+  if (!L || !L.cellSel || !L.ds || typeof map === 'undefined' || !map) return;
+  var bb = gcpCellBbox(L, L.cellSel.val);
+  if (!bb) return;   /* 包围盒未建或该小区 0 行：不移图、不报错 */
+  var d = (duration === undefined) ? 350 : duration;
+  var midLon = (bb[0] + bb[2]) / 2, midLat = (bb[1] + bb[3]) / 2;
+  var gw = groundDist([bb[0], bb[1]], [bb[2], bb[1]]);
+  var gh = groundDist([bb[0], bb[1]], [bb[0], bb[3]]);
+  if (gw < 50 && gh < 50) {
+    var c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
+    if (d > 0) {
+      try { map.getView().animate({ center: c, zoom: 17, duration: d }); }
+      catch (e) { map.getView().setCenter(c); map.getView().setZoom(17); }
+    } else { map.getView().setCenter(c); map.getView().setZoom(17); }
+    return;
+  }
+  var fb = frameBboxOf([lonToMercX(bb[0]), latToMercY(bb[1]), lonToMercX(bb[2]), latToMercY(bb[3])]);
+  fitToBox(fb, d, L.ds.n > SITE_FAST_LIMIT);
+}
 function gcpSelectCell(val) {
   var L = gcpCurLayer();
   var col = gcpNameCol(L);
@@ -6014,6 +6067,7 @@ function gcpSelectCell(val) {
   if (inp) inp.value = String(val);
   gcpRenderSug();
   gcpApplyCellSel(L);
+  gcpZoomToCell(L);   /* 1107i：只在主动选小区时缩放；恢复/切层/清除不走这里 */
   gcpRenderStats();
   gcpRenderLayers();
   gcpSyncBtn();
