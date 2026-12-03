@@ -5403,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107p';
+    var workerUrl = 'worker.js?v=1107q';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6085,7 +6085,8 @@ function gcpApplyCellSel(L) {
    十几公里农田里、fit 缩到约 13-14 级，而直接搜索固定 16/17，两边差三四级。
    1107p：用户拍板搜索缩放全统一，小区全部固定 16 级——本函数 14 改 16。
    固定级别后每次距离一样，跟直接搜索一个做法；点散的采样点会出视野（同口径）。
-   中心仍取包围盒的 WGS84 中心（1107k 算法不动）。
+   1107q：中心跟工参小区站址走（复用 1107j 的 gcpMatchSite 同名/CGI 匹配；
+   无匹配时回落到采样点包围盒中心）。
    只在用户主动选小区时调用（gcpSelectCell，联想点选与回车都走它）；
    面板打开/切层/刷新恢复/清除都不调。 */
 function gcpZoomToCell(L, duration) {
@@ -6093,8 +6094,33 @@ function gcpZoomToCell(L, duration) {
   var bb = gcpCellBbox(L, L.cellSel.val);
   if (!bb) return;   /* 包围盒未建或该小区 0 行：不移图、不报错 */
   var d = (duration === undefined) ? 350 : duration;
-  var midLon = (bb[0] + bb[2]) / 2, midLat = (bb[1] + bb[3]) / 2;
-  var c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
+  /* 1107q：中心优先跟工参小区站址——复用 1107j 的 gcpMatchSite（同名/CGI 精确
+     匹配，每层有缓存；随后的 gcpRefreshSiteLink 会复用同一份缓存）；
+     同站多行取该站址，不同站取第一条匹配行（可预测）；无匹配时回落到
+     采样点包围盒中心（现行行为）。站址按 view.js/drawSites 同口径读
+     ds.num[lonCol/latCol]，WGS84 度数单点换算（1107k 算法）。 */
+  var c = null;
+  var m = null;
+  try { m = gcpMatchSite(L.cellSel.val); } catch (e) { m = null; }
+  if (m) {
+    for (var li in m) {
+      var SL = layers[li];
+      var idx = m[li];
+      if (!SL || !SL.ds || !idx || !idx.length) continue;
+      var lonA = (SL.ds.num && SL.lonCol) ? SL.ds.num[SL.lonCol] : null;
+      var latA = (SL.ds.num && SL.latCol) ? SL.ds.num[SL.latCol] : null;
+      if (!lonA || !latA) continue;
+      for (var k = 0; k < idx.length; k++) {
+        var lo = lonA[idx[k]], la = latA[idx[k]];
+        if (isFinite(lo) && isFinite(la)) { c = wgsMercToFrame(lonToMercX(lo), latToMercY(la)); break; }
+      }
+      if (c) break;
+    }
+  }
+  if (!c) {
+    var midLon = (bb[0] + bb[2]) / 2, midLat = (bb[1] + bb[3]) / 2;
+    c = wgsMercToFrame(lonToMercX(midLon), latToMercY(midLat));
+  }
   if (d > 0 && L.ds.n > SITE_FAST_LIMIT) d = 0;   /* heavy：无动画直接定位（fitToBox 同规则） */
   if (d > 0) {
     try { map.getView().animate({ center: c, zoom: 16, duration: d }); }
