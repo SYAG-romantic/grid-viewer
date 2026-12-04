@@ -5403,7 +5403,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107r';
+    var workerUrl = 'worker.js?v=1107s';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6821,11 +6821,11 @@ function stampDate() {
 }
 
 function stDownloadCsv(name, header, rows) {
-  var lines = [header.join(',')];
   function cell(v) {
     v = v == null ? '' : String(v);
     return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   }
+  var lines = [header.map(cell).join(',')];
   for (var i = 0; i < rows.length; i++) lines.push(rows[i].map(cell).join(','));
   var blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
   var a = document.createElement('a');
