@@ -4868,6 +4868,7 @@ async function loadFilesBatch(fileList) {
   renderLayerList();
   selectLayer(selected);
   scheduleDraw();
+  gcpRefreshAfterImport();   /* 1107t：面板开着导新层，列表立刻刷新 */
   rflog('loadFiles end');
   /* 解析后的数据集写入 IndexedDB 缓存（异步）：失败在恢复条上可见，不能无声吞掉。
      快照对象是「当前会话全部图层」——分多次导入时自动合并，后导入的不会覆盖先导入的。
@@ -5403,7 +5404,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107s';
+    var workerUrl = 'worker.js?v=1107t';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6237,6 +6238,14 @@ function gcpOpen() {
   }
   gcpSelectLayer(_gcp.layerIdx);
   gcpSyncBtn();
+}
+
+/* 1107t：导入完成时面板若开着，按打开面板同一路子刷新一遍（新层立刻进列表）；
+   面板关着时什么也不做，下次打开自然是新的。只刷新面板，不动导入流程与缓存。 */
+function gcpRefreshAfterImport() {
+  var p = document.getElementById('gridCellPanel');
+  if (!p || !p.classList.contains('show')) return;
+  gcpOpen();
 }
 
 function stEnsureLayer() {
