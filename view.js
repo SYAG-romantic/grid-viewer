@@ -3409,6 +3409,48 @@ function renderLegend() {
       sub.textContent = L.gradeField ? ('按 ' + L.gradeField + ' 分级') : '';
       return;
     }
+    /* 工参图层：按字段分类模式下图例跟随分类（每类一行：色 + 取值 + 数量），点行可过滤该类 */
+    if (L.styleMode === 'field' && L.colorField) {
+      title.textContent = '工参 · 分类';
+      var fhtml = '';
+      var indoorF = null;
+      /* 分组个数与扇区绘制同口径：只计通过当前地市的行（筛选已在 buildSiteColors 里处理） */
+      var _csIdxF = (L.citySel && L.citySel !== '*' && L.citySel !== 'none') ? parseInt(L.citySel, 10) : -1;
+      var _grpCntF = function (gv) {
+        if (!gv || !gv.idx) return 0;
+        if (L.citySel === 'none') return 0;
+        if (!(_csIdxF >= 0) || !L.cityIdx) return gv.idx.length;
+        var _n = 0;
+        for (var _q = 0; _q < gv.idx.length; _q++) if (L.cityIdx[gv.idx[_q]] === _csIdxF) _n++;
+        return _n;
+      };
+      var fGroups = [];
+      for (var fg = 0; fg < (L.colorGroups || []).length; fg++) {
+        var fgv = L.colorGroups[fg];
+        if (fgv.indoor) { indoorF = fgv.color; continue; }
+        fGroups.push(fgv);
+      }
+      /* 只列前 60 类（与弹窗分类清单同口径），多了末尾提示总数 */
+      var fShown = fGroups.slice(0, 60);
+      for (var fi2 = 0; fi2 < fShown.length; fi2++) {
+        var fv = fShown[fi2];
+        var _onF = lgRowCls(STATE.siteGroupFilter.has(fv.key), STATE.siteGroupFilter.size);
+        fhtml += '<div class="li lgi' + _onF + '" data-g="' + esc(String(fv.key)) + '" title="点击切换该类的显示，可多选">' +
+          '<i style="background:' + fv.color + ';border-radius:0"></i><span>' + esc(String(fv.key)) +
+          '（' + _grpCntF(fv).toLocaleString() + ' 个）</span></div>';
+      }
+      if (fGroups.length > 60) {
+        fhtml += '<div class="li"><span style="color:var(--fg3);font-size:11.5px">共 ' + fGroups.length + ' 类，仅显示前 60 类</span></div>';
+      }
+      if (!indoorF) indoorF = (L.rat === '5G') ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)';
+      var _onIF = lgRowCls(STATE.siteGroupFilter.has('indoor'), STATE.siteGroupFilter.size);
+      fhtml += '<div class="li lgi' + _onIF + '" data-g="indoor" title="点击切换室分的显示，可多选">' +
+        '<i style="background:' + indoorF + ';border-radius:50%"></i><span>室分（圆点）</span></div>';
+      body.innerHTML = fhtml;
+      bindSiteLegendClick(body);
+      sub.textContent = '按 ' + L.colorField + ' 分类';
+      return;
+    }
     /* 工参图层：显示制式色 + 形状说明（圆=室分，扇区=宏站） */
     title.textContent = '工参';
     var ratColor = 'rgba(56,132,255,0.6)';
