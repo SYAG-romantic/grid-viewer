@@ -3550,6 +3550,14 @@ function drawLabels() {
   /* 1107j 注记聚焦：栅格模块选了小区时，只画匹配到的工参行；
      聚焦时无视注记开关与 14 级阈值，开关关着也显示这一个。 */
   var _gcpFocus = gcpLabelFocus();
+  /* 1107w：有小区级栅格层（能解析出名称列）显示时，工参注记只跟搜索走——
+     只画聚焦行，没搜就不画名字；无此类栅格层时注记按 labelOn 原样（浏览模式不变）。
+     边界场景名与统计标注不受此规则影响。 */
+  var _gridCellMode = false;
+  for (var _gmi = 0; _gmi < layers.length; _gmi++) {
+    var _GM = layers[_gmi];
+    if (_GM && _GM.kind === 'grid' && _GM.visible && _GM.ok && typeof gcpNameCol === 'function' && gcpNameCol(_GM)) { _gridCellMode = true; break; }
+  }
   if (!map || (!anyLabelOn() && !_gcpFocus)) return;
   var zoom = map.getView().getZoom();
   if (zoom < LABEL_MIN_ZOOM && !_gcpFocus) return;
@@ -3659,8 +3667,10 @@ function drawLabels() {
       _focusSet = {};
       for (var _fi = 0; _fi < L.gcpHlIdx.length; _fi++) _focusSet[L.gcpHlIdx[_fi]] = 1;
     }
-    /* 4G/5G 注记开关 */
-    if (!_focusSet && !L.labelOn) continue;
+    /* 1107w 注记开关门：无聚焦行时整层跳过——栅格小区模式下名字只跟搜索走；
+       聚焦激活时所有工参层都只画聚焦行，labelOn 一律不兜底（防另一层注记开着漏显全部名字）；
+       聚焦清除且非栅格小区模式时，才按本层 labelOn 开关走（浏览模式）。 */
+    if (!_focusSet && (_gridCellMode || _gcpFocus || !L.labelOn)) continue;
     /* 图例点选过滤：只画目标分组，其余行跳过（先按本层分组建允许表，行循环里 O(1) 判） */
     var _lbAllow = null;
     if (STATE.siteGroupFilter.size) {
@@ -3803,7 +3813,8 @@ function bindLabelMapEvents() {
   map._labelEv = true;
   map.on('moveend', scheduleLabels);
   map.on('movestart', function () {
-    if (!anyLabelOn()) return;
+    /* 1107w：聚焦名字在平移时也要清屏跟手，无 labelOn 且无聚焦时才跳过 */
+    if (!anyLabelOn() && !(typeof gcpLabelFocus === 'function' && gcpLabelFocus())) return;
     var cv = document.getElementById('labelCanvas');
     if (cv) cv.getContext('2d').clearRect(0, 0, cv.width, cv.height);
     if (_labelTimer) clearTimeout(_labelTimer);
