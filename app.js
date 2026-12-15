@@ -1335,6 +1335,15 @@ function searchCellsEx(keyword, limit, jtype) {
   var jt = jtype || 'auto';
   var ratFilter = (typeof STATE !== 'undefined' && STATE.rat) ? STATE.rat : 'all';
   var results = [];
+  /* 单遍扫描：每层先收 _perLayer 个进 results，超出的命中按原顺序记进 overflow，
+     第一遍不足 _lim 时从 overflow 按层序补齐——与旧版“第一遍＋第二遍补扫”结果逐条一致，
+     但不再把全部行重扫第二遍；CGI 用预建小写数组 _lcCgi，不逐行 toLowerCase */
+  var _nSiteLayers = 0;
+  for (var _sl = 0; _sl < layers.length; _sl++) if (layers[_sl].visible && layers[_sl].ok && layers[_sl].kind === 'site') _nSiteLayers++;
+  var _perLayer = Math.max(2, Math.ceil(_lim / Math.max(1, _nSiteLayers)));
+  var _overflow = [];
+  var _wantName = (jt === 'auto' || jt === 'cell');
+  var _wantCgi = (jt === 'auto' || jt === 'cgi');
   for (var li = 0; li < layers.length; li++) {
     var L = layers[li];
     if (!L.ok || L.kind !== 'site' || !L.visible) continue;
@@ -1346,52 +1355,25 @@ function searchCellsEx(keyword, limit, jtype) {
     if (!lcNames) continue;   /* 索引没建好时跳过（与精确跳转一致） */
     var nameArr = L._nameArr;
     var cgiArr = L._cgiArr;
+    var lcCgi = L._lcCgi;
     var _layerCount = 0;
-    var _nSiteLayers = 0;
-    for (var _sl = 0; _sl < layers.length; _sl++) if (layers[_sl].visible && layers[_sl].ok && layers[_sl].kind === 'site') _nSiteLayers++;
-    var _perLayer = Math.max(2, Math.ceil(_lim / Math.max(1, _nSiteLayers)));
-    /* _fillPass>0 时为第二遍补扫（去掉每层上限），由调用处在第一遍不足时再调一次 */
     for (var i = 0; i < n; i++) {
-      if (_layerCount >= _perLayer || results.length >= _lim) break;
-      var nmLc = lcNames[i];
-      var nm = nameArr ? nameArr[i] : '';
-      if ((jt === 'auto' || jt === 'cell') && nmLc.indexOf(kw) >= 0) {
-        results.push({ L: L, i: i, name: nm, cgi: cgiArr ? cgiArr[i] : '' }); _layerCount++;
-        continue;
+      if (results.length >= _lim) break;
+      /* 本层配额已满且补齐池已够（补齐最多用 _lim 条）：本层剩余行不必再扫，与旧版第一遍提前 break 同效 */
+      if (_layerCount >= _perLayer && _overflow.length >= _lim) break;
+      var _hit = null;
+      if (_wantName && lcNames[i].indexOf(kw) >= 0) {
+        _hit = { L: L, i: i, name: nameArr ? nameArr[i] : '', cgi: cgiArr ? cgiArr[i] : '' };
+      } else if (_wantCgi && cgiArr) {
+        var _cgLc = lcCgi ? lcCgi[i] : (cgiArr[i] ? cgiArr[i].toLowerCase() : '');
+        if (_cgLc && _cgLc.indexOf(kw) >= 0) _hit = { L: L, i: i, name: nameArr ? nameArr[i] : '', cgi: cgiArr[i] };
       }
-      if ((jt === 'auto' || jt === 'cgi') && cgiArr) {
-        var cg = cgiArr[i];
-        if (cg && cg.toLowerCase().indexOf(kw) >= 0) {
-          results.push({ L: L, i: i, name: nm, cgi: cg }); _layerCount++;
-        }
-      }
+      if (!_hit) continue;
+      if (_layerCount < _perLayer) { results.push(_hit); _layerCount++; }
+      else if (_overflow.length < _lim) _overflow.push(_hit);
     }
   }
-  if (results.length < _lim) {
-    var _seen = {};
-    for (var _s0 = 0; _s0 < results.length; _s0++) _seen[results[_s0].L.id + ':' + results[_s0].i] = 1;
-    for (var li2 = 0; li2 < layers.length && results.length < _lim; li2++) {
-      var L2 = layers[li2];
-      if (!L2.ok || L2.kind !== 'site' || !L2.visible) continue;
-      if (ratFilter === '4G' && L2.rat !== '4G') continue;
-      if (ratFilter === '5G' && L2.rat !== '5G') continue;
-      var lc2 = L2._lcNames; if (!lc2) continue;
-      var nmA2 = L2._nameArr, cgA2 = L2._cgiArr;
-      for (var i2 = 0; i2 < L2.ds.n && results.length < _lim; i2++) {
-        if (_seen[L2.id + ':' + i2]) continue;
-        var nmLc2 = lc2[i2];
-        var nm2 = nmA2 ? nmA2[i2] : '';
-        if ((jt === 'auto' || jt === 'cell') && nmLc2.indexOf(kw) >= 0) {
-          results.push({ L: L2, i: i2, name: nm2, cgi: cgA2 ? cgA2[i2] : '' });
-          continue;
-        }
-        if ((jt === 'auto' || jt === 'cgi') && cgA2) {
-          var cg2 = cgA2[i2];
-          if (cg2 && cg2.toLowerCase().indexOf(kw) >= 0) results.push({ L: L2, i: i2, name: nm2, cgi: cg2 });
-        }
-      }
-    }
-  }
+  for (var _o = 0; _o < _overflow.length && results.length < _lim; _o++) results.push(_overflow[_o]);
   return results.slice(0, _lim);
 }
 function showJumpResults(res, kw) {
@@ -5177,6 +5159,8 @@ function bindUI() {
       if (_ratF === '4G' && L.rat !== '4G') continue;
       if (_ratF === '5G' && L.rat !== '5G') continue;
       var _idx = L._nameMap[kwLow];
+      /* CGI 精确同样走哈希（auto/cgi 类型时）：此前完整 CGI 回车要掉进全量模糊扫描 */
+      if (_idx === undefined && jtype !== 'cell' && L._cgiMap) _idx = L._cgiMap[kwLow];
       if (_idx !== undefined) {
         var x0 = L.mx[_idx], y0 = L.my[_idx];
         if (isFinite(x0) && isFinite(y0)) {
@@ -5404,7 +5388,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107u';
+    var workerUrl = 'worker.js?v=1107v';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
