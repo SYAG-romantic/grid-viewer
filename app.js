@@ -5388,7 +5388,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107v';
+    var workerUrl = 'worker.js?v=1107w';
 
     siteWorker = new Worker(workerUrl);
     siteWorker.onmessage = function (e) {
@@ -6222,11 +6222,13 @@ function gcpOpen() {
   }
   gcpSelectLayer(_gcp.layerIdx);
   gcpSyncBtn();
+  gcpRefreshSiteLink();   /* 1107w：打开面板时按当前 cellSel 重新推导聚焦（缓存恢复后选区与注记一致） */
 }
 
 /* 1107t：导入完成时面板若开着，按打开面板同一路子刷新一遍（新层立刻进列表）；
    面板关着时什么也不做，下次打开自然是新的。只刷新面板，不动导入流程与缓存。 */
 function gcpRefreshAfterImport() {
+  gcpRefreshSiteLink();   /* 1107w：导入后按当前 cellSel 重新推导聚焦，防陈旧聚焦残留 */
   var p = document.getElementById('gridCellPanel');
   if (!p || !p.classList.contains('show')) return;
   gcpOpen();
