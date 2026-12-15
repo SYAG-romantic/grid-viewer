@@ -627,6 +627,10 @@ function buildNameIndex(L) {
     if (cgiCol === L.nameCol) cgiCol = null;
     var cc = cgiCol ? ds.columns.indexOf(cgiCol) : -1;
     var cgArr = cgiCol ? new Array(n) : null;
+    /* CGI 小写数组与 CGI 精确哈希同批建好：模糊搜索不再逐行 toLowerCase，
+       回车输完整 CGI 走哈希毫秒跳转（此前 CGI 精确要掉进全量模糊扫描） */
+    var lcCg = cgiCol ? new Array(n) : null;
+    var cgMap = cgiCol ? {} : null;
     for (var j = 0; j < n; j++) {
       var cells = ds.cells(j);
       var raw = (nc >= 0 && nc < cells.length) ? cells[nc] : '';
@@ -634,13 +638,20 @@ function buildNameIndex(L) {
       var nm = nmArr[j].toLowerCase();
       lc[j] = nm;
       if (nm && !(nm in map)) map[nm] = j;
-      if (cgArr) cgArr[j] = String((cc >= 0 && cc < cells.length) ? (cells[cc] == null ? '' : cells[cc]) : '');
+      if (cgArr) {
+        cgArr[j] = String((cc >= 0 && cc < cells.length) ? (cells[cc] == null ? '' : cells[cc]) : '');
+        var _cgLc = cgArr[j].toLowerCase();
+        lcCg[j] = _cgLc;
+        if (_cgLc && !(_cgLc in cgMap)) cgMap[_cgLc] = j;
+      }
     }
     L._nameMap = map;
     L._lcNames = lc;
     L._nameArr = nmArr;
     L._cgiCol = cgiCol;
     L._cgiArr = cgArr;
+    L._lcCgi = lcCg;
+    L._cgiMap = cgMap;
   } catch (e) { }
 }
 
