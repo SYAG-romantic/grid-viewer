@@ -1495,18 +1495,19 @@ function collectSiteExportRows(matchFn, cap) {
     var idxs = [], scenes = [];
     var hasFilter = rowFilterOn(L);
     for (var i = 0; i < ds.n; i++) {
-      if (cap > 0 && totalRows >= cap) { truncated = true; break; }
       var x = L.mx[i], y = L.my[i];
       if (!isFinite(x) || !isFinite(y)) continue;
       if (hasFilter && !matchConds(L, i)) continue;   /* 框选/边界导出都认图层筛选 */
       var sc = matchFn(L, i, x, y);
       if (!sc || !sc.length) continue;
+      /* 上限判定放在命中确认之后：恰好满额且后面再没有命中行时不算截断（truncated 只在真丢行时置位） */
+      if (cap > 0 && totalRows >= cap) { truncated = true; break; }
       for (var k = 0; k < sc.length; k++) {
         if (cap > 0 && totalRows >= cap) { truncated = true; break; }
         idxs.push(i); scenes.push(sc[k]);
         totalRows++;
       }
-      if (cap > 0 && totalRows >= cap) { truncated = true; break; }
+      if (truncated) break;
     }
     if (idxs.length) {
       hits.push({ L: L, ds: ds, idxs: idxs, scenes: scenes, is5g: (L.rat === '5G') });
@@ -1514,7 +1515,7 @@ function collectSiteExportRows(matchFn, cap) {
         if (!seenCol[ds.columns[cj]]) { seenCol[ds.columns[cj]] = 1; unionCols.push(ds.columns[cj]); }
       }
     }
-    if (cap > 0 && totalRows >= cap) { truncated = true; break; }
+    if (truncated) break;
   }
   return { hits: hits, unionCols: unionCols, totalRows: totalRows, truncated: truncated };
 }
@@ -1863,6 +1864,8 @@ function removeLayer(L) {
     try { GLR.gl.deleteBuffer(L.glPosBuf); GLR.gl.deleteBuffer(L.glBandBuf); } catch (e) {}
     L.glPosBuf = null; L.glOk = false;
   }
+  /* 通知 Worker 释放该图层的坐标缓存（避免长时间会话里删层后缓存越攒越大） */
+  if (siteWorker) { try { workerCall('dropCoord', { lay: L ? L.id : '' }); } catch (e) {} }
   if (L && L.sitePosBuf && GLS && GLS.gl) {
     try {
       GLS.gl.deleteBuffer(L.sitePosBuf);
@@ -1870,9 +1873,14 @@ function removeLayer(L) {
       GLS.gl.deleteBuffer(L.siteAzkBuf);
       if (L.siteCityBuf) GLS.gl.deleteBuffer(L.siteCityBuf);
       if (L.siteRbBuf) GLS.gl.deleteBuffer(L.siteRbBuf);
+      if (L.siteGrpBuf) GLS.gl.deleteBuffer(L.siteGrpBuf);   /* 分组缓冲（图例过滤用）不能漏删 */
     } catch (e) {}
     L.sitePosBuf = null; L.siteCityBuf = null; L.siteRbBuf = null; L.siteGrpBuf = null; L.siteGlOk = false;
   }
+  /* 搜索高亮圈/拾取标记指向被删图层时一并清掉：drawHlCell 只判 L.ok，删层的 L.ok 仍为 true，
+     不清会留下一个删不掉的圈 */
+  if (STATE.hlCell && STATE.hlCell.L === L) STATE.hlCell = null;
+  if (STATE.coordPick && STATE.coordPick.near && STATE.coordPick.near.L === L) { STATE.coordPick = null; try { updateToolPanel(); } catch (e) {} }
   if (selected === L) selected = layers.length ? layers[layers.length - 1] : null;
   renderLayerList(); renderLegend();
   /* 选区还开着时重算统计，避免引用已删图层的数据 */
@@ -1891,7 +1899,10 @@ function removeLayer(L) {
 function refreshActive() {
   var L = selected;
   if (!L) return;
-  if (L.kind === 'grid') { rebuildBuckets(L); }
+  if (L.kind === 'grid') {
+    rebuildBuckets(L, true);
+    try { buildGridGLAsync(L).then(function () { scheduleDraw(); }, function () { L.glOk = false; scheduleDraw(); }); } catch (e) { L.glOk = false; }
+  }
   renderLegend();
   scheduleDraw();
 }
@@ -2221,41 +2232,70 @@ function dsFromSnapshot(s) {
    单条记录最大几十 MB，写入稳；manifest 最后写入作为提交点。
    部分图层写入失败时降级恢复（能恢复多少恢复多少，失败的在提示里明示） ---- */
 
-function cacheLyId(i) { return 'ly' + i; }
+function cacheIdOf(L) {
+  /* 缓存记录主键：优先沿用恢复时带来的原 id（_cacheId），新图层用 'c' + L.id。
+     不能用数组下标（ly0/ly1…）：删层或换顺序后下标移位，旧键要么错配、要么只能整份重写。
+     层 id 会话内单调递增不复用，恢复层沿用旧 id（旧格式 lyN 或 cLx）也不会与新层 'c'+L.id 撞车 */
+  if (!L._cacheId) L._cacheId = 'c' + _cacheTag + '_' + L.id;
+  return L._cacheId;
+}
+var _cacheTag = Date.now().toString(36) + Math.random().toString(36).slice(2, 5);   /* 会话随机前缀：新层 id 绝不与上一会话残留条目撞车 */
 
-async function putLayerRecords(i, L) {
-  var ds = L.ds, keys = [];
+/* 复用旧清单条目时，层名被改过只需重写 1 条 meta（小记录），不重写整层数据 */
+async function updateCachedLayerName(cid, name) {
+  try {
+    var m = await idbGuard(idbGet(cid + '/meta', IDB_CACHE), 20000, '读取缓存元信息');
+    if (m && m.name !== name) {
+      m.name = name;
+      await idbGuard(idbSet(cid + '/meta', m, IDB_CACHE), 20000, '更新缓存元信息');
+    }
+  } catch (e) { }
+}
+
+/* 一次连接、按小批事务顺序写入多条记录（原来每条记录 idbSet 都 open/close 一次连接） */
+async function idbWriteRecords(recs, store) {
+  if (!recs.length) return;
+  var db = await idbOpen();
+  try {
+    var B = 8;
+    for (var i = 0; i < recs.length; i += B) {
+      var batch = recs.slice(i, i + B);
+      await new Promise(function (res, rej) {
+        var tx = db.transaction(store || IDB_CACHE, 'readwrite');
+        var os = tx.objectStore(store || IDB_CACHE);
+        for (var k = 0; k < batch.length; k++) os.put(batch[k].v, batch[k].k);
+        tx.oncomplete = function () { res(); };
+        tx.onerror = function () { rej(tx.error || new Error('写入失败')); };
+        tx.onabort = function () { rej(tx.error || new Error('写入中止')); };
+      });
+    }
+  } finally { try { db.close(); } catch (e) { } }
+}
+
+async function putLayerRecords(id, L) {
+  var ds = L.ds, recs = [], keys = [];
+  function add(k, v) { recs.push({ k: k, v: v }); keys.push(k); }
   var meta = { name: L.name, kind: L.kind, n: ds.n, columns: ds.columns,
                numeric: ds.numeric || null, delim: ds.delim || ',' };
-  await idbGuard(idbSet(cacheLyId(i) + '/meta', meta, IDB_CACHE), 90000, '写入图层元信息');
-  keys.push(cacheLyId(i) + '/meta');
+  add(id + '/meta', meta);
   for (var c = 0; c < ds.columns.length; c++) {
     var col = ds.columns[c], arr = ds.num[col];
     if (!arr) continue;
-    var k1 = cacheLyId(i) + '/num/' + c;
-    await idbGuard(idbSet(k1, arr, IDB_CACHE), 180000, '写入数值列 ' + col);
-    keys.push(k1);
+    add(id + '/num/' + c, arr);
   }
-  if (ds.lineOff) {
-    await idbGuard(idbSet(cacheLyId(i) + '/loff', ds.lineOff, IDB_CACHE), 120000, '写入行偏移');
-    keys.push(cacheLyId(i) + '/loff');
-  }
+  if (ds.lineOff) add(id + '/loff', ds.lineOff);
   if (ds.store && ds.store.parts && ds.store.parts.length) {
     var n = ds.store.parts.length;
-    await idbGuard(idbSet(cacheLyId(i) + '/txtn', n, IDB_CACHE), 30000, '写入文本块数');
-    keys.push(cacheLyId(i) + '/txtn');
-    for (var p = 0; p < n; p++) {
-      var k2 = cacheLyId(i) + '/txt/' + p;
-      await idbGuard(idbSet(k2, ds.store.parts[p], IDB_CACHE), 180000, '写入文本块 ' + p);
-      keys.push(k2);
-    }
+    add(id + '/txtn', n);
+    for (var p = 0; p < n; p++) add(id + '/txt/' + p, ds.store.parts[p]);
   }
-  if (ds.aoa) {
-    await idbGuard(idbSet(cacheLyId(i) + '/extra', ds.aoa, IDB_CACHE), 120000, '写入单元格原文');
-    keys.push(cacheLyId(i) + '/extra');
-  } else if (ds.extra) {
-    await idbGuard(idbSet(cacheLyId(i) + '/extra', ds.extra, IDB_CACHE), 120000, '写入单元格文本');
-    keys.push(cacheLyId(i) + '/extra');
+  if (ds.aoa) add(id + '/extra', ds.aoa);
+  else if (ds.extra) add(id + '/extra', ds.extra);
+  try { await idbGuard(idbWriteRecords(recs, IDB_CACHE), 300000, '写入图层数据 ' + (L.name || '')); }
+  catch (e) {
+    /* 写一半失败：清掉本层已写入的键，避免留下半截记录 */
+    for (var qi = 0; qi < keys.length; qi++) { try { idbDel(keys[qi], IDB_CACHE); } catch (e2) { } }
+    throw e;
   }
   return keys;
 }
@@ -2264,34 +2304,47 @@ async function doPutCache() {
   await refreshCacheLimit();   /* 先问浏览器要配额，别用写死的 1GB 去卡大栅格 */
   var manifest = { ver: 3, layers: [], savedAt: Date.now() };
   var total = 0;
-  /* 全量替换语义：先删光旧清单的全部键再写新的。
-     键按图层下标命名（ly0/ly1…），只删"消失的图层"不够——同一下标换了图层时，
-     旧图层的 loff/txtn/num 子键会残留下来，恢复时被新图层无条件读走造成数据污染 */
+  /* 增量语义：旧清单里仍是当前图层的条目直接复用（数据层在会话内不变，只有 ui/名称会变），
+     只写新层；旧清单里已不存在的层才删其记录键。
+     原来任何一次删层/改名都会先删光再全量重写几百 MB 缓存 */
   var oldMan0 = null;
   try { oldMan0 = await idbGuard(idbGet('manifest', IDB_CACHE), 30000, '读取旧缓存清单'); } catch (e0) { }
+  var oldById = {}, oldList = [];
   if (oldMan0 && oldMan0.layers) {
     for (var oi0 = 0; oi0 < oldMan0.layers.length; oi0++) {
       var oe0 = oldMan0.layers[oi0];
-      if (!oe0.keys) continue;
-      for (var ki0 = 0; ki0 < oe0.keys.length; ki0++) { try { idbDel(oe0.keys[ki0], IDB_CACHE); } catch (e1) { } }
+      if (!oe0) continue;
+      oldList.push(oe0);
+      if (oe0.id && oe0.ok) oldById[oe0.id] = oe0;
     }
   }
+  var keep = {};
   for (var i = 0; i < layers.length; i++) {
     var L = layers[i];
+    var cid = cacheIdOf(L);
     /* 边界层：序列化 polygons 存 JSON */
     if (L.kind === 'vector') {
-      var ventry = { id: cacheLyId(i), name: L.name, kind: 'vector', ok: false, err: '', keys: [],
+      var oldV = oldById[cid];
+      if (oldV && oldV.ok && oldV.kind === 'vector' && oldV.keys && oldV.keys.length) {
+        keep[cid] = 1;
+        manifest.layers.push({ id: cid, name: L.name, kind: 'vector', ok: true, keys: oldV.keys,
+                               rows: L.polygons ? L.polygons.length : 0, cols: 0, mb: oldV.mb || 0,
+                               ui: layerUi(L) });
+        total += (oldV.mb || 0) * 1048576;
+        continue;
+      }
+      var ventry = { id: cid, name: L.name, kind: 'vector', ok: false, err: '', keys: [],
                      rows: L.polygons ? L.polygons.length : 0, cols: 0,
                      ui: layerUi(L) };
       try {
-        var vkey = cacheLyId(i) + '/vec';
+        var vkey = cid + '/vec';
         // 只存 rings 和 props，去掉 _bbox（恢复时重算）
         var vdata = L.polygons.map(function (pg) { return { rings: pg.rings, props: pg.props }; });
         var vjson = JSON.stringify(vdata);
         if (total + vjson.length > CACHE_LIMIT) { ventry.err = '超过缓存上限（' + fmtMB(CACHE_LIMIT) + '），未缓存'; ventry.skipped = true; }
         else {
           await idbGuard(idbSet(vkey, vjson, IDB_CACHE), 120000, '写入边界层');
-          ventry.keys = [vkey]; ventry.ok = true;
+          ventry.keys = [vkey]; ventry.ok = true; keep[cid] = 1;
           ventry.mb = Math.round(vjson.length / 1048576);
           total += vjson.length;
         }
@@ -2302,7 +2355,17 @@ async function doPutCache() {
       continue;
     }
     if (!L.ds) continue;
-    var entry = { id: cacheLyId(i), name: L.name, kind: L.kind, ok: false, err: '', keys: [],
+    var oldE = oldById[cid];
+    if (oldE && oldE.ok && oldE.kind !== 'vector' && oldE.kind === L.kind && oldE.keys && oldE.keys.length) {
+      /* 复用：层数据没变，不重写；名字变了只改 meta 一条小记录 */
+      if (oldE.name !== L.name) await updateCachedLayerName(cid, L.name);
+      keep[cid] = 1;
+      manifest.layers.push({ id: cid, name: L.name, kind: L.kind, ok: true, keys: oldE.keys,
+                             rows: oldE.rows, cols: oldE.cols, mb: oldE.mb || 0, ui: layerUi(L) });
+      total += (oldE.mb || 0) * 1048576;
+      continue;
+    }
+    var entry = { id: cid, name: L.name, kind: L.kind, ok: false, err: '', keys: [],
                   rows: L.ds ? L.ds.n : 0, cols: (L.ds && L.ds.columns) ? L.ds.columns.length : 0,
                   ui: layerUi(L) };
     var bEst = 0, kE;
@@ -2314,8 +2377,8 @@ async function doPutCache() {
       continue;
     }
     try {
-      var keys = await putLayerRecords(i, L);
-      entry.keys = keys; entry.ok = true;
+      var keys = await putLayerRecords(cid, L);
+      entry.keys = keys; entry.ok = true; keep[cid] = 1;
       var b = 0, k;
       if (L.ds) { for (k in L.ds.num) b += L.ds.num[k].byteLength || 0; if (L.ds.store) b += L.ds.store.total * 2; }
       entry.mb = Math.round(b / 1048576);
@@ -2325,6 +2388,12 @@ async function doPutCache() {
       for (var ki = 0; ki < entry.keys.length; ki++) { try { idbDel(entry.keys[ki], IDB_CACHE); } catch (e2) { } }
     }
     manifest.layers.push(entry);
+  }
+  /* 清理：旧清单里未被保留的条目（已删除的层、被替换的旧条目）的记录键全删 */
+  for (var di = 0; di < oldList.length; di++) {
+    var de = oldList[di];
+    if (!de || !de.keys || (de.id && keep[de.id])) continue;
+    for (var ki2 = 0; ki2 < de.keys.length; ki2++) { try { idbDel(de.keys[ki2], IDB_CACHE); } catch (e3) { } }
   }
   await idbGuard(idbSet('manifest', manifest, IDB_CACHE), 60000, '写入缓存清单');
   var okCnt = manifest.layers.filter(function (e) { return e.ok; }).length;
@@ -2509,7 +2578,7 @@ function saveViewState(immediate) {
       var v = map.getView();
       var s = {
         c: v.getCenter(), z: v.getZoom(),
-        mode: STATE.gridColorMode, city: STATE.cityFilter, band: !!STATE.bandStyle,
+        mode: STATE.gridColorMode, city: STATE.cityFilter,
         base: STATE.base,
         vis: layers.map(function (L) { return !!L.visible; }),
         visN: (function () { var o = {}; layers.forEach(function (L) { o[L.name] = !!L.visible; }); return o; })(),
@@ -2542,13 +2611,8 @@ function applyViewState(s) {
     if (STATE.crsMode !== _beforeCrs && layers.length && typeof reprojectAll === 'function') reprojectAll();
   }
   if (s.mode && s.mode !== STATE.gridColorMode) applyGridColorMode(s.mode);
-  if (typeof s.band === 'boolean' && s.band !== !!STATE.bandStyle) {
-    STATE.bandStyle = s.band;
-    for (var bi2 = 0; bi2 < layers.length; bi2++) {
-      if (layers[bi2].kind === 'site' && layers[bi2].ok) { try { buildSiteColors(layers[bi2]); } catch (e) {} }
-    }
-    if (typeof renderLegend === 'function') renderLegend();
-  }
+  /* 按频段着色模式已从界面移除：不再从旧 viewstate 恢复 s.band，避免残留的 band:true 让
+     styleMode 为空的新工参层偷偷走进频段分支（与面板显示的「单色」不一致） */
   if (s.city) {
     STATE.cityFilter = s.city;
     if (typeof applyCityToAllLayers === 'function') applyCityToAllLayers();
@@ -2846,7 +2910,7 @@ async function restoreFromCache(cache) {
                 ok: true,
                 bbox: (vminX <= vmaxX) ? [vminX, vminY, vmaxX, vmaxY] : null
               };
-              applyLayerUi(vL, e.ui);   /* 恢复勾选/注记/名称字段/样式（老缓存没 ui 就走默认） */
+              applyLayerUi(vL, e.ui); vL._cacheId = e.id; if (e.name) vL.name = e.name;   /* 恢复勾选/注记/名称字段/样式（老缓存没 ui 就走默认） */
               layers.push(vL);
               if (!selected) selectLayer(vL);
               restoredNames.push((e.name || '边界').slice(0, 16) + '（' + vdata.length.toLocaleString() + ' 个多边形）');
@@ -2897,7 +2961,7 @@ async function restoreFromCache(cache) {
             ds.stypeIdx = sn ? ds.columns.indexOf(sn) : -1;
             ds.stype = ds.stypeIdx >= 0 ? ds.columnText(sn) : null;
           }
-          var L = makeLayer(ds, meta.kind, true);   /* 跳过同步城市索引，走 Worker */
+          var L = makeLayer(ds, meta.kind, true); L._cacheId = e.id; if (e.name) L.name = e.name;   /* 跳过同步城市索引，走 Worker */
           /* 恢复上次的勾选 / 注记开关 / 手工指定的名称列（makeLayer 会重新自动识别，这里覆盖回去） */
           applyLayerUi(L, e.ui);
           layers.push(L);
@@ -3588,7 +3652,7 @@ function applySelection() {
   var poor = 0;   /* 质差栅格数：5G 栅格105覆盖率<80% 或平均SINR<-3；4G 栅格110覆盖率<80% */
   var mrcnt = 0, mrpass = 0, weakRat = null;   /* 弱覆盖：达标采样数 / 总采样数 */
   var mrByRat = { '4G': [0, 0], '5G': [0, 0] };   /* 按制式分开：门限不同不能混算 */
-  var selMode = 'rsrp';   /* 档位分布按第一个可见栅格图层的着色模式显示 */
+  var selMode = 'rsrp', selModeSet = false;   /* 档位分布按第一个可见栅格图层的着色模式显示；其它模式的层不混进 counts */
   var selKey = selWgsKey(sel);   /* #26：选区面积缓存的键（WGS84 指纹，切底图不变） */
   for (var li = 0; li < layers.length; li++) {
     var L = layers[li];
@@ -3597,7 +3661,8 @@ function applySelection() {
        与 stCompute 的 _has 同口径）计，与着色模式无关；档位分布仍按当前模式分档；
        图例档位过滤生效时只计选中档内的行（无档位行不计入） */
     var mode = L.bandMode || gridModeOf(L);
-    selMode = mode;
+    if (!selModeSet) { selMode = mode; selModeSet = true; }
+    var _sameMode = (mode === selMode);   /* 档位号只在同模式内可比：RSRP 6 档 / SINR 7 档 / 覆盖率 5 档 */
     var rsrp = L.ds.num[L.rsrpCol];
     var sinr = L.ds.num[L.sinrCol];
     /* 弱覆盖门限分制式：5G 用 cnt105，4G 用 cnt110 */
@@ -3615,8 +3680,8 @@ function applySelection() {
       if (cityOk && L.cityIdx[i] !== cityWant) continue;
       if (hasFilter && !matchConds(L, i)) continue;
       if (!test(x, y)) continue;
-      var b = gridRowBand(L, i, mode);
-      if (bfOn) { if (b < 0 || !STATE.bandFilter.has(b)) continue; }
+      var b = _sameMode ? gridRowBand(L, i, mode) : -1;
+      if (bfOn && _sameMode) { if (b < 0 || !STATE.bandFilter.has(b)) continue; }
       else if (!gridRowHas(L, i)) continue;
       if (b >= 0 && b < counts.length) counts[b]++;
       total++;
@@ -4317,6 +4382,7 @@ function initTools() {
     var v = map.getView();
     mid = { x: e.clientX, y: e.clientY, c: v.getCenter().slice() };
     wrap.classList.add('panning');
+    /* 捕获指针：移出地图区再松开也能收到 pointerup，否则 mid 残留、鼠标一动就跟着漂 */
     try { wrap.setPointerCapture(e.pointerId); } catch (er) { }
   }
   function endPan() {
@@ -4453,9 +4519,9 @@ function initTools() {
 
   wrap.addEventListener('pointerup', function (e) {
     if (mid) { endPan(); return; }
-    if (!STATE.tool) return;
+    if (!STATE.tool || !down) return;   /* 没有对应的 pointerdown（如点在 UI 上）：不触发工具点击 */
     var t = STATE.tool;
-    var moved = down && down.moved;
+    var moved = down.moved;
     down = null;
     if (onUI(e)) return;
     e.stopPropagation();
@@ -4504,6 +4570,17 @@ function initTools() {
     if (!moved) {
       var p = merc(e);
       if (p) onToolClick(t, e, p);
+    }
+  }, CAP);
+
+  /* 指针被系统中断（触屏取消/窗口失焦等）：收尾拖拽状态，避免 mid/down 残留导致悬空平移或拖拽 */
+  wrap.addEventListener('pointercancel', function () {
+    if (mid) endPan();
+    if (down) {
+      down = null;
+      STATE.selDrag = null; STATE.selCircleDrag = null;
+      if (STATE.tool === 'free') STATE.polyPts = [];
+      scheduleDraw();
     }
   }, CAP);
 
@@ -4565,7 +4642,7 @@ function onToolClick(t, e, p) {
       if (STATE.crsMode === 1 && typeof gcj02ToWgs84 === 'function') ln = gcj02ToWgs84(ln[0], ln[1]);
       /* 距最近栅格一律报地面米：ll 与 ln 都是 WGS84，用 haversine 算；墨卡托差直接当米在乌鲁木齐高估约 39% */
       dist = groundDist(ll, ln);
-      near = { band: near.band, x: nx, y: ny, dist: dist, rsrpVal: val, lon: ln[0], lat: ln[1] };
+      near = { band: near.band, i: near.i, L: near.L, x: nx, y: ny, dist: dist, rsrpVal: val, lon: ln[0], lat: ln[1] };
     }
     STATE.coordPick = { x: p[0], y: p[1], lon: ll[0], lat: ll[1], near: near };
     updateToolPanel();
@@ -5384,13 +5461,16 @@ function initResponsive() {
 
 /* 站点计算 Worker（城市索引、GL 数组构建，避免阻塞主线程） */
 var siteWorker = null, siteWorkerSeq = 0, siteWorkerPending = {};
+/* 主线程视角的 Worker 坐标缓存表：key（含图层 id 与 _coordVer）→ 1 表示 Worker 已留存该层坐标数组 */
+var workerHasCoord = {};
 function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107w';
+    var workerUrl = 'worker.js?v=1107x';
 
     siteWorker = new Worker(workerUrl);
+    workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
     siteWorker.onmessage = function (e) {
       var msg = e.data;
       var cb = siteWorkerPending[msg.id];
@@ -6795,7 +6875,9 @@ function stExport(all, opts) {
       /* 有覆盖率结果时顺势给出质差排行（点一行定位）；没有就只报导出结果 */
       if (res.stat && res.stat.length) {
         /* #24：丢弃行提示拼进排行表头（原来只在无排行分支显示，有排行时被盖住） */
-        showStatRanking(L, res.stat, '已导出 ' + totalScenes + ' 个场景 · 按覆盖率排序' + _siteNote + _dropTip);
+        /* 多栅格层导出时每层一个 sheet，排行榜只取第一层，表头写明来自哪层避免与其它 sheet 对不上 */
+        var _rankScope = (sheets.length > 1 && res.sheets && res.sheets[0]) ? '（排行仅取「' + res.sheets[0].name + '」层）' : '';
+        showStatRanking(L, res.stat, '已导出 ' + totalScenes + ' 个场景 · 按覆盖率排序' + _rankScope + _siteNote + _dropTip);
       } else {
         stShowStatus('已导出 ' + totalScenes + ' 个场景（' + sheets.length + ' 个图层）' + _siteNote + _dropTip);
         setTimeout(function () { var l = document.getElementById('stList'); if (l) l.style.display = 'none'; }, 2500);
