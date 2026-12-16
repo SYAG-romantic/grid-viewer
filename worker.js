@@ -165,6 +165,26 @@ function buildGridArrays(data) {
   return { pos: pos, bnd: bnd, count: p, refX: refX, refY: refY };
 }
 
+/* 大块坐标数组按图层缓存：mx/my/azArr/cityIdx 在图层生命周期内不变（换投影/重建城市索引会
+   bump _coordVer，key 随之改变）。主线程只在首次重建时整包发送，之后只发变化的小数据
+   （groups 索引 / buckets 索引），省掉每次样式或指标切换时几 MB~十几 MB 的结构化克隆。
+   图层被删时主线程发 dropCoord 释放；缓存 miss 回 miss:true 让主线程回退整包重发。 */
+var COORD_CACHE = {};
+function coordsOf(data) {
+  var key = data.cacheKey;
+  if (!key) return data.mx ? data : null;   /* 兼容不带 cacheKey 的旧调用 */
+  var c = COORD_CACHE[key];
+  if (c) return c;
+  if (!data.mx) return null;                /* 主线程以为有缓存但实际没有：让调用方重发 */
+  c = { mx: data.mx, my: data.my, n: data.n || 0, azArr: data.azArr || null, cityIdx: data.cityIdx || null };
+  COORD_CACHE[key] = c;
+  return c;
+}
+function dropCoords(layerId) {
+  var tag = '|' + layerId + '|';
+  for (var k in COORD_CACHE) { if (k.indexOf(tag) >= 0) delete COORD_CACHE[k]; }
+}
+
 self.onmessage = function (e) {
   var msg = e.data;
   try {
@@ -176,20 +196,31 @@ self.onmessage = function (e) {
         list: result.list,
         idx: result.idx
       }, [result.idx.buffer]);
+    } else if (msg.type === 'dropCoord') {
+      dropCoords(msg.lay);
+      self.postMessage({ type: 'dropCoord', id: msg.id, ok: true });
     } else if (msg.type === 'siteArrays') {
-      var arrResult = buildSiteArrays(msg.data);
-      if (!arrResult) {
-        self.postMessage({ type: 'siteArrays', id: msg.id, error: 'no data' });
+      var _cdS = coordsOf(msg.data);
+      if (!_cdS) {
+        self.postMessage({ type: 'siteArrays', id: msg.id, miss: true });
       } else {
-        self.postMessage({
-          type: 'siteArrays',
-          id: msg.id,
-          count: arrResult.count,
-          refX: arrResult.refX, refY: arrResult.refY, alpha: arrResult.alpha,
-          pos: arrResult.pos, col: arrResult.col, azk: arrResult.azk, cityA: arrResult.cityA, rb: arrResult.rb,
-          grp: arrResult.grp
-        }, [arrResult.pos.buffer, arrResult.col.buffer, arrResult.azk.buffer, arrResult.cityA.buffer,
-            arrResult.rb.buffer, arrResult.grp.buffer]);
+        var arrResult = buildSiteArrays({
+          mx: _cdS.mx, my: _cdS.my, n: _cdS.n,
+          groups: msg.data.groups, azArr: _cdS.azArr, cityIdx: _cdS.cityIdx
+        });
+        if (!arrResult) {
+          self.postMessage({ type: 'siteArrays', id: msg.id, error: 'no data' });
+        } else {
+          self.postMessage({
+            type: 'siteArrays',
+            id: msg.id,
+            count: arrResult.count,
+            refX: arrResult.refX, refY: arrResult.refY, alpha: arrResult.alpha,
+            pos: arrResult.pos, col: arrResult.col, azk: arrResult.azk, cityA: arrResult.cityA, rb: arrResult.rb,
+            grp: arrResult.grp
+          }, [arrResult.pos.buffer, arrResult.col.buffer, arrResult.azk.buffer, arrResult.cityA.buffer,
+              arrResult.rb.buffer, arrResult.grp.buffer]);
+        }
       }
     } else if (msg.type === 'projectGrid') {
       var projResult = projectGrid(msg.data);
@@ -199,17 +230,24 @@ self.onmessage = function (e) {
         mx: projResult.mx, my: projResult.my
       }, [projResult.mx.buffer, projResult.my.buffer]);
     } else if (msg.type === 'gridArrays') {
-      var gridResult = buildGridArrays(msg.data);
-      if (!gridResult) {
-        self.postMessage({ type: 'gridArrays', id: msg.id, error: 'no data' });
+      var _cdG = coordsOf(msg.data);
+      if (!_cdG) {
+        self.postMessage({ type: 'gridArrays', id: msg.id, miss: true });
       } else {
-        self.postMessage({
-          type: 'gridArrays',
-          id: msg.id,
-          count: gridResult.count,
-          refX: gridResult.refX, refY: gridResult.refY,
-          pos: gridResult.pos, bnd: gridResult.bnd
-        }, [gridResult.pos.buffer, gridResult.bnd.buffer]);
+        var gridResult = buildGridArrays({
+          mx: _cdG.mx, my: _cdG.my, buckets: msg.data.buckets
+        });
+        if (!gridResult) {
+          self.postMessage({ type: 'gridArrays', id: msg.id, error: 'no data' });
+        } else {
+          self.postMessage({
+            type: 'gridArrays',
+            id: msg.id,
+            count: gridResult.count,
+            refX: gridResult.refX, refY: gridResult.refY,
+            pos: gridResult.pos, bnd: gridResult.bnd
+          }, [gridResult.pos.buffer, gridResult.bnd.buffer]);
+        }
       }
     }
   } catch (err) {
