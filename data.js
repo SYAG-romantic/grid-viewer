@@ -249,7 +249,8 @@ function Dataset(name) {
 }
 Dataset.prototype.lineText = function (i) {
   var a = this.lineOff[i], b = this.lineOff[i + 1];
-  return this.store.range(a, b).replace(/[\r\n]+$/, '');
+  /* 行尾换行连同行与行之间被跳过的空白行一起去掉（lineOff 记的是保留下来的行的起点） */
+  return this.store.range(a, b).replace(/(?:[\r\n]+[ \t\r\f\v,;]*)+$/, '');
 };
 Dataset.prototype.cells = function (i) {
   if (this.extra && this.extra[i]) return this.extra[i];
@@ -292,6 +293,13 @@ Dataset.prototype.columnText = function (col) {
   var delim = this.delim, len, p, fi, k, start, end, s;
   for (var i = 0; i < this.n; i++) {
     s = this.store.range(this.lineOff[i], this.lineOff[i + 1]);
+    /* 含引号的行必须走 splitRow：与 cells()/value() 同口径。引号内的逗号、"" 转义不能按
+       indexOf 切，否则该列及之后所有列整体错位（"备注,带逗号" 会把备注读成纬度列） */
+    if (s.indexOf('"') >= 0) {
+      var _cs = splitRow(s.replace(/(?:[\r\n]+[ \t\r\f\v,;]*)+$/, ''), delim);
+      out[i] = c < _cs.length ? String(_cs[c] == null ? '' : _cs[c]).trim() : '';
+      continue;
+    }
     len = s.length;
     p = 0;
     for (fi = 0; fi < c; fi++) {
@@ -302,7 +310,7 @@ Dataset.prototype.columnText = function (col) {
     start = p;
     end = s.indexOf(delim, p);
     if (end < 0) end = len;
-    out[i] = s.slice(start, end).replace(/[\r\n]+$/, '').replace(/^"|"$/g, '').trim();
+    out[i] = s.slice(start, end).replace(/(?:[\r\n]+[ \t\r\f\v,;]*)+$/, '').trim();
   }
   this._colCache[col] = out;
   return out;
@@ -363,9 +371,10 @@ async function parseDelimited(src, name, onProgress) {
     for (var r = 0; r < sampleLines.length; r++) {
       var f = splitRow(sampleLines[r].replace(/\r$/, ''), delim);
       if (c >= f.length) continue;
-      tot++;
       var g = f[c].trim();
-      if (g !== '' && isFinite(Number(g))) ok++;
+      if (g === '') continue;   /* 空值不进分母：与 parseXlsx 同口径（否则半数列空就被判成文本列） */
+      tot++;
+      if (isFinite(Number(g))) ok++;
     }
     numeric[c] = tot > 0 && ok / tot >= 0.6;
   }
@@ -382,7 +391,9 @@ async function parseDelimited(src, name, onProgress) {
   var rowCount = 0;
   var headerDone = false;
   var lineStartGlobal = 0;
-  var _inQ = false;   /* 引号内换行不作行结束（与 splitRow 的引号感知口径一致） */
+  var _inQ = false;     /* 当前在引号字段内：引号内换行不作行结束 */
+  var _fldStart = true; /* 当前在字段起始位置：只有字段开头的 " 才是进入引号字段（未转义的裸引号忽略，与 splitRow 同口径） */
+  var _pendQ = false;   /* 引号恰好落在分块末尾：等下一块第一个字符判断是 "" 转义还是结束引号 */
   var delimCharCode = delim.charCodeAt(0);
   var avgLine = Math.max(24, headerLine.length + 16);
   var totalChars = 0;
@@ -410,6 +421,11 @@ async function parseDelimited(src, name, onProgress) {
   function emit(s, a, b, hasQ) {
     var rowLen = b - a;
     if (!headerDone) { headerDone = true; lineStartGlobal += rowLen; return; }
+    /* 整行空白（中间空行）跳过：与 parseXlsx 去空行同口径，否则空行会变成一条全空数据行，
+       混进栅格点数/筛选统计里。只跳纯空白行；被跳过的行文本由 lineText/columnText 在行尾一并剥掉 */
+    var _blank = true;
+    for (var _bq = a; _bq < b; _bq++) { var _bc = s.charCodeAt(_bq); if (_bc > 32 && _bc !== delimCharCode) { _blank = false; break; } }
+    if (_blank) { lineStartGlobal += rowLen; return; }
     ensureCap(1);
     lineOffGrow.buf[lineOffGrow.len++] = lineStartGlobal;
     var n = rowCount;
@@ -440,7 +456,7 @@ async function parseDelimited(src, name, onProgress) {
         if (g) {
           var raw = s.slice(i + 1, j).replace(/\s+$/, '');
           g.buf[n] = raw === '' ? NaN : Number(raw);
-        } else if (fi === sIdx) ds.stype[n] = s.slice(i + 1, j);
+        } else if (fi === sIdx) ds.stype[n] = s.slice(i + 1, j).trim();
         j++;
         if (s.charCodeAt(j) === delimCharCode) j++;
         i = j;
@@ -464,10 +480,27 @@ async function parseDelimited(src, name, onProgress) {
     var hasQ = s.indexOf('"') !== -1;
     var localStart = 0, k2;
     function nextNl(from) {
-      for (var p = from; p < s.length; p++) {
+      var p = from;
+      if (_pendQ) {
+        _pendQ = false;
+        if (p >= s.length) return -1;
+        if (s.charCodeAt(p) === 34) { _inQ = true; p++; }   /* 跨块的 "" 转义：仍在引号内 */
+        else { _inQ = false; }                              /* 上一个引号是结束引号，p 处字符未消费 */
+      }
+      for (; p < s.length; p++) {
         var ch = s.charCodeAt(p);
-        if (ch === 34) _inQ = !_inQ;
-        else if (ch === 10 && !_inQ) return p;
+        if (_inQ) {
+          if (ch === 34) {
+            if (p + 1 < s.length) {
+              if (s.charCodeAt(p + 1) === 34) { p++; continue; }   /* "" 转义 */
+              _inQ = false;
+            } else { _pendQ = true; }                               /* 分块末尾：下块开头再判 */
+          }
+          continue;
+        }
+        if (ch === 34 && _fldStart) { _inQ = true; _fldStart = false; continue; }
+        if (ch === 10) { _fldStart = true; return p; }
+        _fldStart = (ch === delimCharCode);
       }
       return -1;
     }
@@ -631,15 +664,19 @@ function buildNameIndex(L) {
        回车输完整 CGI 走哈希毫秒跳转（此前 CGI 精确要掉进全量模糊扫描） */
     var lcCg = cgiCol ? new Array(n) : null;
     var cgMap = cgiCol ? {} : null;
+    /* 按列整列取文本（columnText 引号感知 + 列缓存），不再逐行 cells() 拆整行：
+       12 万行 × 30 列实测 1022ms → 约 200ms；值统一 trim（与搜索框输入口径一致） */
+    var nameTxt = nc >= 0 ? ds.columnText(L.nameCol) : null;
+    var cgiTxt = cgiCol ? ds.columnText(cgiCol) : null;
     for (var j = 0; j < n; j++) {
-      var cells = ds.cells(j);
-      var raw = (nc >= 0 && nc < cells.length) ? cells[nc] : '';
-      nmArr[j] = String(raw == null ? '' : raw);
+      var raw = nameTxt ? nameTxt[j] : '';
+      nmArr[j] = raw == null ? '' : String(raw);
       var nm = nmArr[j].toLowerCase();
       lc[j] = nm;
       if (nm && !(nm in map)) map[nm] = j;
       if (cgArr) {
-        cgArr[j] = String((cc >= 0 && cc < cells.length) ? (cells[cc] == null ? '' : cells[cc]) : '');
+        var cgRaw = cgiTxt ? cgiTxt[j] : '';
+        cgArr[j] = cgRaw == null ? '' : String(cgRaw);
         var _cgLc = cgArr[j].toLowerCase();
         lcCg[j] = _cgLc;
         if (_cgLc && !(_cgLc in cgMap)) cgMap[_cgLc] = j;
@@ -922,6 +959,8 @@ function makeLayer(ds, kind, skipCity) {
       if (list.length) { L.cities = list; L.cityIdx = idx; L.cityCol = cityCol; }
     }
   }
+  /* 坐标/城市索引版本号：Worker 按 它 判别缓存的坐标数组是否还能复用（换投影/换城市索引都要 +1） */
+  if (L.mx || L.cityIdx) L._coordVer = (L._coordVer || 0) + 1;
   return L;
 }
 
@@ -949,6 +988,7 @@ async function buildCityIdxAsync(L) {
       });
       if (_res && !_res.error && _res.idx) {
         L.cities = _res.list; L.cityIdx = _res.idx; L.cityCol = cityCol;
+        L._coordVer = (L._coordVer || 0) + 1;
         return;
       }
     } catch (e) { console.warn('Worker cityIndex 失败，回退主线程', e); }
@@ -966,6 +1006,7 @@ async function buildCityIdxAsync(L) {
       idx[i] = v;
     }
     L.cities = list; L.cityIdx = idx; L.cityCol = cityCol;
+    L._coordVer = (L._coordVer || 0) + 1;
   } else {
     var sarr = (ds.str && ds.str[cityCol]) ? ds.str[cityCol] : null;
     for (var si = 0; si < ds.n; si++) {
@@ -975,7 +1016,7 @@ async function buildCityIdxAsync(L) {
       if (sv === undefined) { sv = list.length; map[sk] = sv; list.push(sk); }
       idx[si] = sv;
     }
-    if (list.length) { L.cities = list; L.cityIdx = idx; L.cityCol = cityCol; }
+    if (list.length) { L.cities = list; L.cityIdx = idx; L.cityCol = cityCol; L._coordVer = (L._coordVer || 0) + 1; }
   }
 }
 
@@ -994,6 +1035,7 @@ async function projectLayerAsync(L) {
       });
       if (_res && !_res.error && _res.mx) {
         L.mx = _res.mx; L.my = _res.my;
+        L._coordVer = (L._coordVer || 0) + 1;
         L.projectRaw = { lon: lon, lat: lat };
         L.projected = true;
         L.crsFix = false;
@@ -1023,6 +1065,7 @@ function projectLayer(L) {
     my[i] = latToMercY(y);
   }
   L.mx = mx; L.my = my;
+  L._coordVer = (L._coordVer || 0) + 1;
   L.projectRaw = { lon: lon, lat: lat };
   L.projected = true;
   L.crsFix = fix;
@@ -1457,9 +1500,13 @@ function matchConds(L, i) {
     if (ft.colIdx === undefined) {
       ft.colIdx = L.ds.columns.indexOf(ft.field);
       ft.isNum = !!L.ds.num[ft.field];
+      /* 文本条件整列取一次（columnText 自带列缓存、引号感知）：原来是每行 cells(i) 重切整行，
+         12 万行单条件实测 560ms → 5ms；多条件、栅格百万行筛选同样受益 */
+      ft._txt = (!ft.isNum && ft.colIdx >= 0) ? (L.ds.columnText(ft.field) || null) : null;
     }
     var v;
     if (ft.isNum) v = L.ds.num[ft.field][i];
+    else if (ft._txt) v = ft._txt[i];
     else v = ft.colIdx >= 0 ? L.ds.cells(i)[ft.colIdx] : '';
     if (ft.op === 'between') {
       var nv = Number(v);
@@ -1573,10 +1620,14 @@ function rebuildBuckets(L, skipGL) {
 
   var counts = [], pos = [], bi;
   for (bi = 0; bi < nb; bi++) { counts.push(0); pos.push(0); }
-  var sel = [];
   var i;
   var hasFilter = rowFilterOn(L);
-  var bbuf = new Int8Array(n);   /* 每行档位缓存，避免第二遍重算 */
+  /* 每行档位缓存：-1 = 未通过（预筛/筛选落选）或该模式下无有效值，>=0 = 档位号。
+     初值 fill(-1) 让所有 continue 掉的行自然落选，第二遍直接按 bbuf 写桶，
+     不再维护一个百万长度的 JS 中间数组 sel */
+  var bbuf = new Int8Array(n);
+  bbuf.fill(-1);
+  var selCount = 0;
 
   for (i = 0; i < n; i++) {
     if (L.mx && (!isFinite(L.mx[i]) || !isFinite(L.my[i]))) continue;
@@ -1587,20 +1638,21 @@ function rebuildBuckets(L, skipGL) {
     else if (mode === 'cov') v = cntAll[i] > 0 ? cntThr[i] * 100 / cntAll[i] : NaN;
     else v = rsrp ? rsrp[i] : NaN;
     var b = bfn(v);
-    bbuf[i] = b;
     if (b < 0) continue;
-    sel.push(i);
+    bbuf[i] = b;
     counts[b]++;
+    selCount++;
   }
   var bufs = [];
   for (var b2 = 0; b2 < nb; b2++) bufs.push(new Uint32Array(counts[b2]));
-  for (var k = 0; k < sel.length; k++) {
-    var b3 = bbuf[sel[k]];
-    bufs[b3][pos[b3]++] = sel[k];
+  for (var i2 = 0; i2 < n; i2++) {
+    var b3 = bbuf[i2];
+    if (b3 < 0) continue;
+    bufs[b3][pos[b3]++] = i2;
   }
   L.buckets = bufs;
   L.counts = counts;
-  L.total = sel.length;
+  L.total = selCount;
   /* 栅格：构建 WebGL 实例缓冲（失败则保持 L.glOk=false，走 Canvas 回退） */
   if (L.kind === 'grid' && !skipGL) { try { buildGridGL(L); } catch (e) { L.glOk = false; } }
 }
