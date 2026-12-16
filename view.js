@@ -99,13 +99,20 @@ var CITY_NAMES = {
    与"只显示该地市数据"的语义一致），不能用 '*'（那会显示全部） */
 function setLayerCity(L, cityId) {
   if (!L.cities || !L.cityIdx) return false;   /* 无城市列：不参与城市筛选 */
-  if (!cityId) { L.citySel = '*'; return true; }
-  var k = L.cities.indexOf(String(cityId));
-  /* 站点存的是中文名（如"博州"），下拉给的是数字 ID（如"6527"）：经映射表换算 */
-  if (k < 0 && typeof CITY_NAMES !== 'undefined' && CITY_NAMES[cityId]) {
-    k = L.cities.indexOf(CITY_NAMES[cityId]);
+  var nv;
+  if (!cityId) nv = '*';
+  else {
+    var k = L.cities.indexOf(String(cityId));
+    /* 站点存的是中文名（如"博州"），下拉给的是数字 ID（如"6527"）：经映射表换算 */
+    if (k < 0 && typeof CITY_NAMES !== 'undefined' && CITY_NAMES[cityId]) {
+      k = L.cities.indexOf(CITY_NAMES[cityId]);
+    }
+    nv = k >= 0 ? String(k) : 'none';
   }
-  L.citySel = k >= 0 ? String(k) : 'none';
+  /* 值没变返回 false：applyCityToAllLayers 只在真变化时重建 buckets/GL
+     （旧实现恒返回 true，切一次地市/导入收尾会把所有栅格层整套重建，白耗数秒） */
+  if (L.citySel === nv) return false;
+  L.citySel = nv;
   return true;
 }
 
@@ -113,11 +120,17 @@ function setLayerCity(L, cityId) {
    栅格已在构建时写过时 setLayerCity 返回未变化，不会重复重建 buckets） */
 function applyCityToAllLayers() {
   var v = STATE.cityFilter || '*';
+  var _glLs = [];
   for (var i = 0; i < layers.length; i++) {
     var L = layers[i];
     if (!L.ok) continue;
     if (L.kind === 'grid') {
-      if (setLayerCity(L, v === '*' ? null : v)) rebuildBuckets(L);
+      if (setLayerCity(L, v === '*' ? null : v)) {
+        /* 先同步重建桶（跳过同步 GL 构建），GL 缓冲走异步队列逐层重建：
+           多个百万行栅格换地市时不再在主线程里连续建 Float32Array + 上传 */
+        rebuildBuckets(L, true);
+        _glLs.push(L);
+      }
     } else if (L.kind === 'site') {
       /* 地市筛选走 shader u_citySel，不重建缓冲（快） */
       setLayerCity(L, v === '*' ? null : v);
@@ -126,6 +139,14 @@ function applyCityToAllLayers() {
       L.citySel = (v === '*') ? '*' : (CITY_NAMES[v] || v);
       L.cityCode = (v === '*') ? '*' : v;
     }
+  }
+  if (_glLs.length) {
+    var _gi = 0;
+    (function _next() {
+      if (_gi >= _glLs.length) { scheduleDraw(); return; }
+      var _L = _glLs[_gi++];
+      buildGridGLAsync(_L).then(_next, function () { _L.glOk = false; _next(); });
+    })();
   }
 }
 
@@ -1327,9 +1348,18 @@ async function buildGridGLAsync(L) {
   var _w = getSiteWorker();
   if (_w && L.buckets && L.mx && L.my) {
     try {
-      var _res = await workerCall('gridArrays', {
-        data: { mx: L.mx, my: L.my, buckets: L.buckets }
-      });
+      /* Worker 按 cacheKey 缓存 mx/my：首次整包发，之后只发 buckets 索引（百万点省 ~8MB/次拷贝）；
+         _coordVer 变化（换投影/切底图）或 Worker 重启后 key 变/未命中，自动回退整包重发 */
+      var _wk = 'g|' + L.id + '|' + (L._coordVer || 0);
+      var _res = null;
+      if (typeof workerHasCoord !== 'undefined' && workerHasCoord[_wk]) {
+        _res = await workerCall('gridArrays', { data: { cacheKey: _wk, buckets: L.buckets } });
+        if (_res && _res.miss) _res = null;
+      }
+      if (!_res) {
+        _res = await workerCall('gridArrays', { data: { cacheKey: _wk, mx: L.mx, my: L.my, buckets: L.buckets } });
+        if (_res && !_res.error && _res.count > 0 && typeof workerHasCoord !== 'undefined') workerHasCoord[_wk] = 1;
+      }
       if (_res && !_res.error && _res.count > 0) {
         if (!glrInit()) return;
         var gl = GLR.gl;
@@ -1596,29 +1626,33 @@ async function buildSiteGL(L) {
   if (_w && groups.length) {
     try {
       var _azArr = L.azCol ? L.ds.num[L.azCol] : null;
-      // groups 精简（只传需要的）
+      /* mx/my/azArr/cityIdx 按图层缓存（cacheKey 含 _coordVer），之后重建只发 groups 索引 */
+      var _wKey = 's|' + L.id + '|' + (L._coordVer || 0);
       var _groups = groups.map(function (g) {
         var _rgba = parseRgba(g.color);
         return { color: _rgba, indoor: !!g.indoor, idx: g.idx, rM: g.rM || 0, beam: g.beam || 0 };
       });
-      var _res = await workerCall('siteArrays', {
-        data: {
-          mx: mx, my: my, n: L.ds.n,
-          groups: _groups,
-          azArr: _azArr,
-          cityIdx: L.cityIdx || null
-        }
-      });
+      var _res = null;
+      if (typeof workerHasCoord !== 'undefined' && workerHasCoord[_wKey]) {
+        _res = await workerCall('siteArrays', { data: { cacheKey: _wKey, groups: _groups } });
+        if (_res && _res.miss) _res = null;
+      }
+      if (!_res) {
+        _res = await workerCall('siteArrays', {
+          data: {
+            cacheKey: _wKey,
+            mx: mx, my: my, n: L.ds.n,
+            groups: _groups,
+            azArr: _azArr,
+            cityIdx: L.cityIdx || null
+          }
+        });
+        if (_res && !_res.error && _res.count > 0 && typeof workerHasCoord !== 'undefined') workerHasCoord[_wKey] = 1;
+      }
       if (_res && !_res.error && _res.count > 0) {
         var gl = GLS.gl;
-        // 清理旧缓冲
-        if (L.sitePosBuf) {
-          try { gl.deleteBuffer(L.sitePosBuf); gl.deleteBuffer(L.siteColBuf); gl.deleteBuffer(L.siteAzkBuf); } catch (e) {}
-          L.sitePosBuf = null; L.siteColBuf = null; L.siteAzkBuf = null;
-          if (L.siteCityBuf) { try { gl.deleteBuffer(L.siteCityBuf); } catch (e2) {} L.siteCityBuf = null; }
-          if (L.siteRbBuf) { try { gl.deleteBuffer(L.siteRbBuf); } catch (e4) {} L.siteRbBuf = null; }
-          if (L.siteGrpBuf) { try { gl.deleteBuffer(L.siteGrpBuf); } catch (e5) {} L.siteGrpBuf = null; }
-        }
+        /* 先建新缓冲，代次校验通过后再删旧缓冲并挂上：旧任务早退时释放自己新建的缓冲，
+           不会毁掉新任务正在用的旧缓冲，也不再泄漏显存 */
         var pb = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, pb);
         gl.bufferData(gl.ARRAY_BUFFER, _res.pos, gl.STATIC_DRAW);
@@ -1631,21 +1665,31 @@ async function buildSiteGL(L) {
         var cib = gl.createBuffer();
         gl.bindBuffer(gl.ARRAY_BUFFER, cib);
         gl.bufferData(gl.ARRAY_BUFFER, _res.cityA, gl.STATIC_DRAW);
+        var rbb = null, gpb = null;
         if (_res.rb) {
-          var rbb = gl.createBuffer();
+          rbb = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, rbb);
           gl.bufferData(gl.ARRAY_BUFFER, _res.rb, gl.STATIC_DRAW);
-          L.siteRbBuf = rbb;
         }
         if (_res.grp) {
-          var gpb = gl.createBuffer();
+          gpb = gl.createBuffer();
           gl.bindBuffer(gl.ARRAY_BUFFER, gpb);
           gl.bufferData(gl.ARRAY_BUFFER, _res.grp, gl.STATIC_DRAW);
-          L.siteGrpBuf = gpb;
         }
-        if (_glGen !== L._glGen) return;
-        if (_glGen !== L._glGen) return;
-  L.sitePosBuf = pb; L.siteColBuf = cb; L.siteAzkBuf = ab; L.siteCityBuf = cib; L.siteGrpBuf = gpb;
+        if (_glGen !== L._glGen) {
+          try {
+            [pb, cb, ab, cib, rbb, gpb].forEach(function (b) { if (b) gl.deleteBuffer(b); });
+          } catch (e6) { }
+          return;
+        }
+        if (L.sitePosBuf) {
+          try { gl.deleteBuffer(L.sitePosBuf); gl.deleteBuffer(L.siteColBuf); gl.deleteBuffer(L.siteAzkBuf); } catch (e) {}
+          if (L.siteCityBuf) { try { gl.deleteBuffer(L.siteCityBuf); } catch (e2) {} }
+          if (L.siteRbBuf) { try { gl.deleteBuffer(L.siteRbBuf); } catch (e4) {} }
+          if (L.siteGrpBuf) { try { gl.deleteBuffer(L.siteGrpBuf); } catch (e5) {} }
+        }
+        L.sitePosBuf = pb; L.siteColBuf = cb; L.siteAzkBuf = ab; L.siteCityBuf = cib;
+        L.siteRbBuf = rbb; L.siteGrpBuf = gpb;
         L.siteRefX = _res.refX; L.siteRefY = _res.refY;
         L.siteAlpha = _res.alpha;
         L.siteGlCount = _res.count;
@@ -1682,7 +1726,6 @@ async function buildSiteGL(L) {
     }
   }
   var refX = sc ? sx / sc : 0, refY = sc ? sy / sc : 0;
-  L.siteRefX = refX; L.siteRefY = refY;
 
   var pos = new Float32Array(total * 2);
   var col = new Float32Array(total * 3);
@@ -1727,16 +1770,10 @@ async function buildSiteGL(L) {
       p++;
     }
   }
-  L.siteAlpha = alpha;
-
+  /* 数组构建期间有 await：先校验代次，旧任务不碰当前已挂的旧缓冲，也不新建 GPU 缓冲 */
+  if (_glGen !== L._glGen) return;
   var gl = GLS.gl;
-  if (L.sitePosBuf) {
-    try { gl.deleteBuffer(L.sitePosBuf); gl.deleteBuffer(L.siteColBuf); gl.deleteBuffer(L.siteAzkBuf); } catch (e) {}
-    L.sitePosBuf = null; L.siteColBuf = null; L.siteAzkBuf = null;
-    if (L.siteCityBuf) { try { gl.deleteBuffer(L.siteCityBuf); } catch (e) {} L.siteCityBuf = null; }
-    if (L.siteRbBuf) { try { gl.deleteBuffer(L.siteRbBuf); } catch (e) {} L.siteRbBuf = null; }
-    if (L.siteGrpBuf) { try { gl.deleteBuffer(L.siteGrpBuf); } catch (e) {} L.siteGrpBuf = null; }
-  }
+  L.siteRefX = refX; L.siteRefY = refY; L.siteAlpha = alpha;
   var pb = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, pb);
   gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
@@ -1752,13 +1789,17 @@ async function buildSiteGL(L) {
   var rbb2 = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, rbb2);
   gl.bufferData(gl.ARRAY_BUFFER, rbA, gl.STATIC_DRAW);
-  L.siteRbBuf = rbb2;
   var gpb2 = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, gpb2);
   gl.bufferData(gl.ARRAY_BUFFER, grpA, gl.STATIC_DRAW);
-  L.siteGrpBuf = gpb2;
-  if (_glGen !== L._glGen) return;
-  L.sitePosBuf = pb; L.siteColBuf = cb; L.siteAzkBuf = ab; L.siteCityBuf = cib; L.siteGrpBuf = gpb2;
+  if (L.sitePosBuf) {
+    try { gl.deleteBuffer(L.sitePosBuf); gl.deleteBuffer(L.siteColBuf); gl.deleteBuffer(L.siteAzkBuf); } catch (e) {}
+    if (L.siteCityBuf) { try { gl.deleteBuffer(L.siteCityBuf); } catch (e) {} }
+    if (L.siteRbBuf) { try { gl.deleteBuffer(L.siteRbBuf); } catch (e) {} }
+    if (L.siteGrpBuf) { try { gl.deleteBuffer(L.siteGrpBuf); } catch (e) {} }
+  }
+  L.sitePosBuf = pb; L.siteColBuf = cb; L.siteAzkBuf = ab; L.siteCityBuf = cib;
+  L.siteRbBuf = rbb2; L.siteGrpBuf = gpb2;
   L.siteGlCount = p;
   L.siteGlOk = true;
 }
@@ -2564,6 +2605,12 @@ function pickAt(pixel) {
     if (!L.mx || !L.my) return;   /* 缓存恢复窗口：图层已入 layers 但尚未投影，mx/my 仍为 null */
     if (L.citySel === 'none') return;
     if (L.citySel !== undefined && L.citySel !== '*' && L.cityIdx && L.cityIdx[i] !== parseInt(L.citySel, 10)) return;
+    /* 与扇区拾取同口径：被筛选/图例分组过滤掉的工参行点不中（扇区拾取 miss 后的最近点路径原先漏判） */
+    if (L.rowPass && !L.rowPass[i]) return;
+    if (L.kind === 'site' && STATE.siteGroupFilter && STATE.siteGroupFilter.size && L.colorGroups && L._grpOf) {
+      var _g = L.colorGroups[L._grpOf[i]];
+      if (!_g || !STATE.siteGroupFilter.has(_g.key)) return;
+    }
     var x = L.mx[i], y = L.my[i];
     if (!isFinite(x) || !isFinite(y)) return;
     var px = t[0] * x + t[2] * y + t[4];
@@ -3567,6 +3614,31 @@ function drawLabels() {
   ctx.textBaseline = 'middle';
   var drawn = 0;
   var placed = [];
+  /* 注记重叠检测用 64px 网格哈希：原来是每个标签线性扫 placed（最多 3000 条 → O(n²)，
+     实测最坏单次重绘 18ms）；按包围盒覆盖的格子入桶，查询只看相交格子 */
+  var PG_C = 64, pgrid = {};
+  function placedFind(x0, y0, x1, y1) {
+    var cx0 = Math.floor(x0 / PG_C), cx1 = Math.floor(x1 / PG_C);
+    var cy0 = Math.floor(y0 / PG_C), cy1 = Math.floor(y1 / PG_C);
+    for (var cy = cy0; cy <= cy1; cy++) for (var cx = cx0; cx <= cx1; cx++) {
+      var arr = pgrid[cx + ',' + cy];
+      if (!arr) continue;
+      for (var ii = 0; ii < arr.length; ii++) {
+        var pb = placed[arr[ii]];
+        if (x0 < pb[0] + pb[2] && x1 > pb[0] && y0 < pb[1] + pb[3] && y1 > pb[1]) return pb;
+      }
+    }
+    return null;
+  }
+  function placedAdd(box) {
+    var ix = placed.push(box) - 1;
+    var cx0 = Math.floor(box[0] / PG_C), cx1 = Math.floor((box[0] + box[2]) / PG_C);
+    var cy0 = Math.floor(box[1] / PG_C), cy1 = Math.floor((box[1] + box[3]) / PG_C);
+    for (var cy = cy0; cy <= cy1; cy++) for (var cx = cx0; cx <= cx1; cx++) {
+      var kk = cx + ',' + cy, a2 = pgrid[kk];
+      if (a2) a2.push(ix); else pgrid[kk] = [ix];
+    }
+  }
   var res = map.getView().getResolution() || 1; // 米/像素
   /* 1107m：注记锚点 cos(纬度)——与扇区绘制同口径。GL 绘制用视野框中心纬度、
      高亮/拾取用 viewCosLat()（视图中心纬度），两者数值相同（框中心即视图中心）。 */
@@ -3733,28 +3805,17 @@ function drawLabels() {
       var tw0 = ctx.measureText(nm).width;
       var bx0 = align === 'left' ? px[0] : (align === 'right' ? px[0] - tw0 : px[0] - tw0 / 2);
       var by0 = px[1] - 8;
-      var overlap = false, overlapDiffRat = false;
-      for (var k = 0; k < placed.length; k++) {
-        var pb = placed[k];
-        if (bx0 < pb[0] + pb[2] && bx0 + tw0 > pb[0] && by0 < pb[1] + pb[3] && by0 + 16 > pb[1]) {
-          overlap = true;
-          // 不同制式（4G/5G）同位置则错开而非跳过
-          if (pb[4] && pb[4] !== L.rat) overlapDiffRat = true;
-          break;
-        }
-      }
+      var _hitPb = placedFind(bx0, by0, bx0 + tw0, by0 + 16);
+      var overlap = !!_hitPb;
+      // 不同制式（4G/5G）同位置则错开而非跳过
+      var overlapDiffRat = !!(overlap && _hitPb[4] && _hitPb[4] !== L.rat);
       var fpx = px[0], fpy = px[1], falign = align;
       if (overlap && !overlapDiffRat) continue; // 同制式重叠跳过
       if (overlapDiffRat) fpy += 18; // 不同制式下移 18px 错开
       var tw2 = ctx.measureText(nm).width;
-      // 错开后重新计算包围盒
-      if (overlapDiffRat) {
-        var fbx2 = falign === 'left' ? fpx : (falign === 'right' ? fpx - tw2 : fpx - tw2 / 2);
-        placed.push([fbx2, fpy - 8, tw2, 16, L.rat]);
-      } else {
-        var fbx = falign === 'left' ? fpx : (falign === 'right' ? fpx - tw2 : fpx - tw2 / 2);
-        placed.push([fbx, fpy - 8, tw2, 16, L.rat]);
-      }
+      // 错开后重新计算包围盒并记进网格
+      var _nbx = falign === 'left' ? fpx : (falign === 'right' ? fpx - tw2 : fpx - tw2 / 2);
+      placedAdd([_nbx, fpy - 8, tw2, 16, L.rat]);
       ctx.textAlign = falign;
       // 4G 柔和红，5G 柔和蓝
       var is5g = L.rat === '5G';
