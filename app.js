@@ -3291,9 +3291,11 @@ function fmtLen(m) {
   return m.toFixed(1) + ' m';
 }
 function fmtArea(m2) {
-  if (m2 >= 1e6) return (m2 / 1e6).toFixed(3) + ' km²';
-  if (m2 >= 1e4) return (m2 / 1e4).toFixed(2) + ' 公顷';
-  return Math.round(m2) + ' m²';
+  /* 面积统一以亩显示（1 亩 = 2000/3 m²，即 m²×0.0015） */
+  var mu = m2 * 0.0015;
+  if (mu >= 10000) return (mu / 10000).toFixed(2) + ' 万亩';
+  if (mu >= 0.01) return mu.toFixed(2) + ' 亩';
+  return mu.toFixed(4) + ' 亩';
 }
 function fmtAz(d) { return d.toFixed(1) + '°'; }
 function compass(d) {
@@ -3733,7 +3735,7 @@ function applySelection() {
     if (L2.visible && L2.ok && L2.kind === 'grid' && L2.rat) { selRat = L2.rat; break; }
   }
   /* #26：面积/周长按 WGS84 指纹缓存——切底图时选区几何经 GCJ 往返换算会抖约 0.4 毫米，
-     同一选区每次重算会让面板面积 89.26↔89.24 公顷闪烁；指纹相同复用上次的值，新选区才重算 */
+     同一选区每次重算会让面板面积 1338.90↔1338.60 亩闪烁；指纹相同复用上次的值，新选区才重算 */
   var _area = null;
   if (STATE._selArea && STATE._selArea.key === selKey) {
     _area = STATE._selArea.val;
@@ -5467,7 +5469,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107x';
+    var workerUrl = 'worker.js?v=1107y';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
@@ -6566,7 +6568,7 @@ function stCompute(sceneIdxs, done) {
         stCityName(props),
         getSceneName(props, sc.L) || ('场景 ' + (sc.idx + 1)),
         stRangeStr(sc.bb),
-        Math.round(stPolyAreaKm2(sc.rings) * 100) / 100
+        Math.round(stPolyAreaKm2(sc.rings) * 150000) / 100   /* 面积(亩)：球面 km²×1500，2 位小数 */
       ];
     });
     done({ info: infoRows }, null);
@@ -6682,7 +6684,7 @@ function stCompute(sceneIdxs, done) {
           stCityName(props),
           getSceneName(props, sc.L) || ('场景 ' + (sc.idx + 1)),
           stRangeStr(sc.bb),
-          Math.round(stPolyAreaKm2(sc.rings) * 100) / 100,
+          Math.round(stPolyAreaKm2(sc.rings) * 150000) / 100,   /* 面积(亩)：球面 km²×1500，2 位小数 */
           a.total,
           a.poor,
           a.mrcnt > 0 ? a.mrcnt : 0,
@@ -6795,7 +6797,7 @@ function stExport(all, opts) {
     var _siteNote = _site ? '；边界内小区 ' + _site.totalRows + ' 条同工作簿' : (_siteEmpty ? '；边界内没有小区' : '');
     if (res.info) {
       /* 未勾选栅格：只导出场景自身信息 */
-      var IH = ['序号', '地市名', '区域场景名称', '范围', '面积(km²)'];
+      var IH = ['序号', '地市名', '区域场景名称', '范围', '面积(亩)'];
       var baseI = (L.name || '场景统计').replace(/[\\/:*?"<>|]/g, '_');
       /* #22：单场景导出也带 _地市 后缀（原来只在导出全部时加） */
       if (cityFilter && cityFilter !== '*') baseI += '_' + (CITY_NAMES[cityFilter] || cityFilter);
@@ -6817,7 +6819,7 @@ function stExport(all, opts) {
     /* 表头按层动态生成：均值列标注实际口径（采样加权 / 栅格平均），覆盖率按制式标门限 */
     function stHeader(rat, useW) {
       var w = useW ? '采样加权' : '栅格平均';
-      return ['序号', '地市名', '区域场景名称', '范围', '面积(km²)', '栅格点数', '质差栅格数',
+      return ['序号', '地市名', '区域场景名称', '范围', '面积(亩)', '栅格点数', '质差栅格数',
               '栅格采样点数', '弱覆盖采样点数',
               'RSRP均值(' + w + ',dBm)', 'SINR均值(' + w + ',dB)',
               rat === '5G' ? '覆盖率≥-105dBm(%)' : '覆盖率≥-110dBm(%)'];
