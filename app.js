@@ -3291,11 +3291,11 @@ function fmtLen(m) {
   return m.toFixed(1) + ' m';
 }
 function fmtArea(m2) {
-  /* 面积统一以亩显示（1 亩 = 2000/3 m²，即 m²×0.0015） */
-  var mu = m2 * 0.0015;
-  if (mu >= 10000) return (mu / 10000).toFixed(2) + ' 万亩';
-  if (mu >= 0.01) return mu.toFixed(2) + ' 亩';
-  return mu.toFixed(4) + ' 亩';
+  /* 面积双显：公顷在前、亩在括号里（1 公顷 = 1e4 m²，1 亩 = 2000/3 m²） */
+  var ha = m2 / 1e4, mu = m2 * 0.0015;
+  var hs = ha >= 10000 ? (ha / 10000).toFixed(2) + '万公顷' : (ha >= 0.01 ? ha.toFixed(2) : ha.toFixed(4)) + '公顷';
+  var ms = mu >= 10000 ? (mu / 10000).toFixed(2) + '万亩' : (mu >= 0.01 ? mu.toFixed(2) : mu.toFixed(4)) + '亩';
+  return hs + '(' + ms + ')';
 }
 function fmtAz(d) { return d.toFixed(1) + '°'; }
 function compass(d) {
@@ -3735,7 +3735,7 @@ function applySelection() {
     if (L2.visible && L2.ok && L2.kind === 'grid' && L2.rat) { selRat = L2.rat; break; }
   }
   /* #26：面积/周长按 WGS84 指纹缓存——切底图时选区几何经 GCJ 往返换算会抖约 0.4 毫米，
-     同一选区每次重算会让面板面积 1338.90↔1338.60 亩闪烁；指纹相同复用上次的值，新选区才重算 */
+     同一选区每次重算会让面板面积 89.26公顷(1338.90亩)↔89.24公顷(1338.60亩)闪烁；指纹相同复用上次的值，新选区才重算 */
   var _area = null;
   if (STATE._selArea && STATE._selArea.key === selKey) {
     _area = STATE._selArea.val;
@@ -5469,7 +5469,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107y';
+    var workerUrl = 'worker.js?v=1107z';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
