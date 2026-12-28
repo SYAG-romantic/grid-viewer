@@ -109,6 +109,7 @@ function renderLayerList() {
       if (STATE._ratVisSnap) STATE._ratVisSnap.set(L, !!L.visible);
       scheduleCacheUi();   /* 勾选状态记进缓存清单，刷新后能恢复 */
       scheduleLabels();    /* 注记跟着显隐走：不重绘的话要缩放一次才消失 */
+      gcpAfterVisChange(); /* 1228a：栅格层显隐变了，选小区联动跟着新显隐走（隐藏层选区保留但不参与） */
       /* 边界图层的显隐只决定画不画，与「统计用哪一层」无关，所以不再清空统计选择；
          栅格图层的显隐仍然决定统计范围（见 stCompute 里对 !g.visible 的过滤） */
     };
@@ -1817,6 +1818,7 @@ function bindRatToggle() {
     renderLayerList();
     scheduleDraw();
     scheduleLabels();
+    gcpAfterVisChange();   /* 1228a：制式筛选批量改显隐，选小区联动同步 */
     saveViewState();
     /* 未识别制式的图层不参与筛选，会一直留在图上；不明说的话用户会以为筛选没生效 */
     if (rat !== '*' && _noRatN > 0) {
@@ -1887,6 +1889,7 @@ function removeLayer(L) {
   if (currentSel()) applySelection();
   saveViewState();
   refreshSessionCache();   /* 删层后同步缓存：全删空则清缓存 */
+  gcpAfterVisChange();     /* 1228a：删掉带选区的栅格层后联动高亮/聚焦一并清（此前不刷会留孤儿标记） */
   scheduleDraw();
   scheduleLabels();        /* 图层删了，它的小区名注记也要立刻消失 */
 }
@@ -2659,6 +2662,7 @@ function restoreSessionState() {
   return withVsSuspend((function () {
     applyViewState(snap);
     applyMapView(snap);
+    gcpAfterVisChange();   /* 1228a：恢复后按最终显隐推导联动——隐藏层的选区不激活高亮/聚焦，勾选层的选区恢复联动 */
     return Promise.resolve();
   })());
 }
@@ -5469,7 +5473,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1107z';
+    var workerUrl = 'worker.js?v=1228a';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
@@ -6176,14 +6180,18 @@ function gcpSelectCell(val) {
   gcpSyncBtn();
 }
 function gcpClearCell() {
-  var L = gcpCurLayer();
-  if (L && L.cellSel) {
-    L.cellSel = null;   /* 只删单选，原有 L.filters 一字不动 */
-    gcpApplyCellSel(L);
+  /* 1228a：清全部栅格层的选区（勾没勾都清）——面板只列勾选层，关层后当前层为空，
+     只清当前层会让隐藏层的选区成孤儿、高亮与注记聚焦清不掉 */
+  for (var i = 0; i < layers.length; i++) {
+    var L = layers[i];
+    if (L && L.kind === 'grid' && L.cellSel) {
+      L.cellSel = null;   /* 只删单选，原有 L.filters 一字不动 */
+      gcpApplyCellSel(L);
+    }
   }
   var inp = document.getElementById('gcpSearch');
   if (inp) inp.value = '';
-  gcpRefreshSiteLink();   /* 1107j：清掉高亮与注记聚焦（其余栅格层若仍有选区，按它重算） */
+  gcpRefreshSiteLink();   /* 1107j：清掉高亮与注记聚焦（1228a 起全部栅格层选区一并清） */
   gcpRenderStats();
   gcpRenderLayers();
   gcpRenderSug();
@@ -6193,8 +6201,9 @@ function gcpClearCell() {
    选小区后到全部工参层找同名/CGI 的行：画搜索同款高亮圈、注记只留匹配行。
    高亮存 L.gcpHlIdx（每工参层一个行下标数组，与搜索 STATE.hlCell、选择 L.selIdx
    分开存，清联动时只清自己的）；注记聚焦复用同一份下标，drawLabels 里判（view.js）。
-   匹配不看工参层勾选/筛选；清除/换选时按现存的全部 cellSel 重新推导（多栅格层
-   各选一小区时取并集）。刷新恢复不走这里（不高亮、不改注记）。 */
+   匹配不看工参层勾选/筛选；清除/换选时按勾选着的栅格层的 cellSel 重新推导
+   （多栅格层各选一小区时取并集；1228a 起隐藏层选区保留但不参与联动，
+   关层高亮/聚焦自动失效、重开自动回来）。 */
 function gcpMatchSite(val) {
   var v = String(val == null ? '' : val).trim();
   var out = {};
@@ -6241,13 +6250,15 @@ function gcpMatchSite(val) {
   }
   return out;
 }
-/* 按当前全部栅格层的 cellSel 重新推导联动状态：有选区→匹配行进 L.gcpHlIdx，
-   无选区→全清。匹配 0 行时不高亮、注记保持原样（无聚焦）。 */
+/* 按勾选着的栅格层的 cellSel 重新推导联动状态：有选区→匹配行进 L.gcpHlIdx，
+   无选区→全清。匹配 0 行时不高亮、注记保持原样（无聚焦）。
+   1228a：只收 visible 且 ok 的栅格层（与 gcpGridLayers 同口径）——隐藏层选区
+   保留但不参与联动，否则关层后高亮残留、注记聚焦压掉全部工参名字且清不掉。 */
 function gcpRefreshSiteLink() {
   var sels = [];
   for (var gi = 0; gi < layers.length; gi++) {
     var G = layers[gi];
-    if (G && G.kind === 'grid' && G.cellSel && G.cellSel.val != null && String(G.cellSel.val) !== '') sels.push(String(G.cellSel.val));
+    if (G && G.kind === 'grid' && G.ok && G.visible && G.ds && G.cellSel && G.cellSel.val != null && String(G.cellSel.val) !== '') sels.push(String(G.cellSel.val));
   }
   for (var li = 0; li < layers.length; li++) {
     var L = layers[li];
@@ -6273,7 +6284,8 @@ function gcpSyncBtn() {
   if (!b) return;
   var on = false;
   for (var i = 0; i < layers.length; i++) {
-    if (layers[i] && layers[i].kind === 'grid' && layers[i].cellSel) { on = true; break; }
+    /* 1228a：与联动同口径，只数勾选着的栅格层的选区 */
+    if (layers[i] && layers[i].kind === 'grid' && layers[i].ok && layers[i].visible && layers[i].cellSel) { on = true; break; }
   }
   b.classList.toggle('on', on);
 }
@@ -6314,6 +6326,16 @@ function gcpRefreshAfterImport() {
   var p = document.getElementById('gridCellPanel');
   if (!p || !p.classList.contains('show')) return;
   gcpOpen();
+}
+
+/* 1228a：栅格层显隐变化（勾选开关/制式筛选/删层/缓存恢复）后统一走这里：
+   联动按新显隐重推导、按钮态同步，面板开着时按打开面板同一路子刷新
+   （当前层被关掉时面板切到别的勾选层或显示「没有栅格图层」）。 */
+function gcpAfterVisChange() {
+  gcpRefreshSiteLink();
+  gcpSyncBtn();
+  var p = document.getElementById('gridCellPanel');
+  if (p && p.classList.contains('show')) gcpOpen();
 }
 
 function stEnsureLayer() {
