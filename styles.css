@@ -396,6 +396,9 @@ button.tbtn .tcar{position:absolute;right:3px;bottom:3px;width:0;height:0;
 .tp-b table.dist td.band{white-space:nowrap;padding-right:8px}   /* 1229c：档名单排 */
 .tp-b table.dist td.num{width:56px;text-align:right;color:var(--fg2);padding-right:14px}
 .tp-b table.dist td.pct{width:58px;text-align:right;color:var(--fg3)}
+.tp-b .cov-row{display:flex;justify-content:space-between;gap:6px;padding:2px 0}   /* 1229e：覆盖率两行独立成行，数值右对齐、单排不换行 */
+.tp-b .cov-row .k{white-space:nowrap}
+.tp-b .cov-row .num{text-align:right;font-variant-numeric:tabular-nums;color:var(--fg);white-space:nowrap}
 .tp-b .k{color:var(--fg3)}
 .tp-b .hl{color:var(--accent);font-weight:500}
 
