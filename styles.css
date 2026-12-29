@@ -95,7 +95,7 @@ body{font:12.5px/1.5 "Microsoft YaHei","PingFang SC",system-ui,sans-serif;color:
   transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
 #tkPop.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
   transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
-#tkPop .tp-h b{flex:1;font-weight:500}
+#tkPop .tp-h b{flex:1;min-width:0;font-weight:500;overflow-wrap:anywhere}
 #tkPop .tk-stat{font-size:11.5px;color:var(--fg3);white-space:nowrap;max-width:180px;
   overflow:hidden;text-overflow:ellipsis}
 #tkPop .tk-stat.ok{color:var(--ok)}
@@ -364,31 +364,36 @@ button.tbtn .tcar{position:absolute;right:3px;bottom:3px;width:0;height:0;
 #toolStrip{position:absolute;left:calc(var(--mleft) + 10px);top:54px;z-index:7;
   display:flex;flex-direction:column;gap:6px;transition:left .3s cubic-bezier(.22,.61,.36,1)}
 #toolPanel{position:absolute;left:calc(var(--mleft) + 54px);top:54px;z-index:6;
-  min-width:196px;max-width:270px;
+  /* 1229a：多栅格层统计（4G/5G 覆盖率两行+面积双显）表格实宽约 300px，
+     旧上限 270px+overflow:hidden 把右列数值裁掉；加宽到 340 并封顶屏幕内 */
+  width:min(340px,calc(100vw - var(--mleft) - 70px));
+  min-width:min(196px,calc(100vw - var(--mleft) - 70px));
+  max-width:min(340px,calc(100vw - var(--mleft) - 70px));
+  max-height:calc(100vh - 70px);
   background:var(--glass);border:1px solid var(--line);border-radius:10px;
   box-shadow:0 6px 22px rgba(0,0,0,.45);overflow:hidden;
-  display:block;
+  display:flex;flex-direction:column;
   opacity:0;transform:translateY(6px) scale(.97);visibility:hidden;pointer-events:none;
   transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s linear .26s}
 /* 开合都带过渡（与顶栏 .dsel/.tfly 同款）：visibility 延迟到淡出后才隐藏，隐藏时不挡点击 */
 #toolPanel.show{opacity:1;transform:none;visibility:visible;pointer-events:auto;
   transition:opacity .18s ease, transform .26s cubic-bezier(.22,.61,.36,1), visibility 0s}
-.tp-h{display:flex;align-items:center;gap:6px;padding:7px 8px 7px 11px;
+.tp-h{display:flex;align-items:center;gap:6px;padding:7px 8px 7px 11px;flex:0 0 auto;
   background:var(--soft2);font-size:12.5px;border-bottom:1px solid var(--line);
   cursor:move;user-select:none;touch-action:none}
 .tp-h:before{content:"";width:7px;height:11px;flex:0 0 auto;opacity:.45;
   background-image:radial-gradient(currentColor 1px, transparent 1.2px);
   background-size:3.5px 3.5px;border-radius:1px}
-.tp-h b{flex:1;font-weight:500}
-.tp-b{padding:8px 11px 10px;font-size:12.5px;line-height:1.55}
+.tp-h b{flex:1;min-width:0;font-weight:500;overflow-wrap:anywhere}   /* 1229a 复查：长场景名标题换行，不挤出关闭钮/面板 */
+.tp-b{padding:8px 11px 10px;font-size:12.5px;line-height:1.55;min-height:0;overflow-y:auto;overflow-x:hidden}
 .tp-b table{width:100%;border-collapse:collapse}
 .tp-b td{padding:2px 0;color:var(--fg2)}
-.tp-b td.k{color:var(--fg3);white-space:nowrap;padding-right:10px}
-.tp-b td.num{text-align:right;font-variant-numeric:tabular-nums;color:var(--fg);white-space:nowrap}
+.tp-b td.k{color:var(--fg3);white-space:normal;overflow-wrap:anywhere;padding-right:10px}
+.tp-b td.num{text-align:right;font-variant-numeric:tabular-nums;color:var(--fg);white-space:normal;overflow-wrap:anywhere}
 .tp-b td.sw{width:22px}
 .tp-b td.sw i{display:inline-block;width:14px;height:11px;border-radius:2px;vertical-align:-1px}
 /* 档位分布：色块-档名-数量-百分比，四列紧凑对齐（1107d：个数与百分比之间留 14px 间距，避免 "15"+"10.27%" 连成 "1510.27%"；百分比列加宽到 58px，容得下 "100.00%"） */
-.tp-b table.dist td.band{white-space:nowrap;padding-right:8px}
+.tp-b table.dist td.band{white-space:normal;overflow-wrap:anywhere;padding-right:8px}
 .tp-b table.dist td.num{width:56px;text-align:right;color:var(--fg2);padding-right:14px}
 .tp-b table.dist td.pct{width:58px;text-align:right;color:var(--fg3)}
 .tp-b .k{color:var(--fg3)}
