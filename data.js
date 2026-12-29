@@ -1033,6 +1033,10 @@ async function projectLayerAsync(L) {
       var _res = await workerCall('projectGrid', {
         data: { lon: lon, lat: lat, n: n }
       });
+      /* 1229f C11：await 期间切到高德（crsMode=1）或图层被删，Worker 的 WGS84 结果作废，
+         按当前坐标系主线程重投影，不把旧帧坐标装回去 */
+      if (typeof layers !== 'undefined' && layers.indexOf(L) < 0) return;
+      if (STATE.crsMode === 1) { projectLayer(L); return; }
       if (_res && !_res.error && _res.mx) {
         L.mx = _res.mx; L.my = _res.my;
         L._coordVer = (L._coordVer || 0) + 1;
@@ -1617,6 +1621,14 @@ function rebuildBuckets(L, skipGL) {
   L.bandCount = bandCountOf(mode);
   var bfn = mode === 'sinr' ? bandOfSINR : (mode === 'cov' ? bandOfCov : bandOf);
   var nb = L.bandCount;
+  /* 1229f C5：恢复窗口 mx/my 仍为 null 时不分桶——旧写法把全部行入桶，
+     投影完成前点选/绘制拿桶里的行去读 null 坐标 */
+  if (!L.mx || !L.my) {
+    L.buckets = []; L.counts = [];
+    for (var _nb0 = 0; _nb0 < nb; _nb0++) { L.buckets.push(new Uint32Array(0)); L.counts.push(0); }
+    L.total = 0;
+    return;
+  }
 
   var counts = [], pos = [], bi;
   for (bi = 0; bi < nb; bi++) { counts.push(0); pos.push(0); }
