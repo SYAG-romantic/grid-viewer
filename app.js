@@ -110,6 +110,7 @@ function renderLayerList() {
       scheduleCacheUi();   /* 勾选状态记进缓存清单，刷新后能恢复 */
       scheduleLabels();    /* 注记跟着显隐走：不重绘的话要缩放一次才消失 */
       gcpAfterVisChange(); /* 1228a：栅格层显隐变了，选小区联动跟着新显隐走（隐藏层选区保留但不参与） */
+      if (currentSel()) applySelection();   /* 1229b B4：选区统计跟着勾选走，不留陈旧数字 */
       /* 边界图层的显隐只决定画不画，与「统计用哪一层」无关，所以不再清空统计选择；
          栅格图层的显隐仍然决定统计范围（见 stCompute 里对 !g.visible 的过滤） */
     };
@@ -994,6 +995,7 @@ function updateFieldPreview() {
 function applyFieldPop() {
   var L = FIELD_L, T = FIELD_TMP;
   if (!L || !T) return;
+  if (typeof ST !== 'undefined') ST.gen = (ST.gen || 0) + 1;   /* 1229b C2：计算中改筛选/样式作废在途统计导出 */
   var _glJob = null;
   /* 筛选条件：三种图层通用。先判是否变过，没变不重建（大数据量下重建要几秒） */
   var _newFilters = cleanFilters(T.filters);
@@ -1043,17 +1045,7 @@ function applyFieldPop() {
     if (typeof buildSiteColors === 'function') buildSiteColors(L);
     /* 换了着色方式，旧的分组过滤里可能已有不存在的分组：从集合里剔除失效 key，
        否则对应分组画不出、看起来像数据没了 */
-    if (STATE.siteGroupFilter.size) {
-      var _del = [];
-      STATE.siteGroupFilter.forEach(function (_k) {
-        var _okG = false;
-        for (var _gi3 = 0; _gi3 < (L.colorGroups || []).length; _gi3++) {
-          if (L.colorGroups[_gi3].key === _k) { _okG = true; break; }
-        }
-        if (!_okG) _del.push(_k);
-      });
-      for (var _di = 0; _di < _del.length; _di++) STATE.siteGroupFilter.delete(_del[_di]);
-    }
+    pruneSiteGroupFilter();   /* 1229b B3：按全部工参层并集剔除，不误删别层过滤 */
     /* 站点缓冲异步重建：等它落地后再重绘，否则改完参数画面不变 */
     if (typeof buildSiteGL === 'function') {
       try { _glJob = buildSiteGL(L); } catch (e) { L.siteGlOk = false; }
@@ -1207,21 +1199,30 @@ function fitCitySelection(duration) {
   return true;
 }
 
+
+/* 1229b B3：工参图例过滤是全局集合，剔除失效 key 时按全部工参层的分组并集判——
+   原来只按当前层判，切层/改一层属性就把别层的过滤静默清掉。返回是否有删除。 */
+function pruneSiteGroupFilter() {
+  if (!STATE.siteGroupFilter || !STATE.siteGroupFilter.size) return false;
+  var _all = {};
+  for (var _li = 0; _li < layers.length; _li++) {
+    var _LL = layers[_li];
+    if (!_LL || _LL.kind !== 'site') continue;
+    var _gs = _LL.colorGroups || [];
+    for (var _gi = 0; _gi < _gs.length; _gi++) _all[_gs[_gi].key] = 1;
+  }
+  var _del = [];
+  STATE.siteGroupFilter.forEach(function (_k) { if (!_all[_k]) _del.push(_k); });
+  for (var _di = 0; _di < _del.length; _di++) STATE.siteGroupFilter.delete(_del[_di]);
+  return _del.length > 0;
+}
+
 function selectLayer(L) {
   selected = L;
   /* 切到不含某些过滤分组的图层时，从集合里剔除失效 key：
      否则整层没有顶点，看起来像数据丢了（过滤改 uniform 即可，不重建缓冲） */
   if (STATE.siteGroupFilter.size && L && L.kind === 'site') {
-    var _del = [];
-    STATE.siteGroupFilter.forEach(function (_k) {
-      var _hasG = false;
-      for (var _i = 0; _i < (L.colorGroups || []).length; _i++) {
-        if (L.colorGroups[_i].key === _k) { _hasG = true; break; }
-      }
-      if (!_hasG) _del.push(_k);
-    });
-    if (_del.length) {
-      for (var _di = 0; _di < _del.length; _di++) STATE.siteGroupFilter.delete(_del[_di]);
+    if (pruneSiteGroupFilter()) {   /* 1229b B3：切层不误删别层过滤，只清全图层都不存在的 key */
       if (typeof scheduleDraw === 'function') scheduleDraw();
       if (typeof scheduleLabels === 'function') scheduleLabels();
     }
@@ -1495,9 +1496,20 @@ function collectSiteExportRows(matchFn, cap) {
     var ds = L.ds;
     var idxs = [], scenes = [];
     var hasFilter = rowFilterOn(L);
+    /* 1229b D1：导出与画面同口径——地市筛选、图例分组过滤掉的行不进导出
+       （绘制/拾取/注记都认，导出此前不认，导出的表和看到的对不上） */
+    if (L.citySel === 'none') continue;
+    var _cityOkE = (L.citySel && L.citySel !== '*' && L.cityIdx);
+    var _cityWantE = _cityOkE ? parseInt(L.citySel, 10) : -1;
+    var _grpFltE = !!(STATE.siteGroupFilter && STATE.siteGroupFilter.size && L.colorGroups && L._grpOf);
     for (var i = 0; i < ds.n; i++) {
       var x = L.mx[i], y = L.my[i];
       if (!isFinite(x) || !isFinite(y)) continue;
+      if (_cityOkE && L.cityIdx[i] !== _cityWantE) continue;
+      if (_grpFltE) {
+        var _ge = L.colorGroups[L._grpOf[i]];
+        if (!_ge || !STATE.siteGroupFilter.has(_ge.key)) continue;
+      }
       if (hasFilter && !matchConds(L, i)) continue;   /* 框选/边界导出都认图层筛选 */
       var sc = matchFn(L, i, x, y);
       if (!sc || !sc.length) continue;
@@ -1592,10 +1604,11 @@ function boundaryExportScenes() {
     idxs.push(ST.selScene);
   } else {
     for (var i = 0; i < L.polygons.length; i++) idxs.push(i);
-    if (cityFilter && cityFilter !== '*' && typeof vecCityMatcher === 'function') {
-      var cm = vecCityMatcher(L.polygons, CITY_NAMES[cityFilter] || cityFilter, cityFilter);
-      if (cm) idxs = idxs.filter(function (ix) { return cm(L.polygons[ix].props || {}); });
-    }
+  }
+  /* 1229b D1：单场景与全部场景同口径认地市（选中场景后切地市再导出，不再导已不在当前地市的场景） */
+  if (cityFilter && cityFilter !== '*' && typeof vecCityMatcher === 'function') {
+    var cm = vecCityMatcher(L.polygons, CITY_NAMES[cityFilter] || cityFilter, cityFilter);
+    if (cm) idxs = idxs.filter(function (ix) { return cm(L.polygons[ix].props || {}); });
   }
   var out = [];
   for (var k = 0; k < idxs.length; k++) {
@@ -1819,6 +1832,7 @@ function bindRatToggle() {
     scheduleDraw();
     scheduleLabels();
     gcpAfterVisChange();   /* 1228a：制式筛选批量改显隐，选小区联动同步 */
+    if (currentSel()) applySelection();   /* 1229b B4：选区统计跟着制式显隐走 */
     saveViewState();
     /* 未识别制式的图层不参与筛选，会一直留在图上；不明说的话用户会以为筛选没生效 */
     if (rat !== '*' && _noRatN > 0) {
@@ -1868,6 +1882,9 @@ function removeLayer(L) {
   }
   /* 通知 Worker 释放该图层的坐标缓存（避免长时间会话里删层后缓存越攒越大） */
   if (siteWorker) { try { workerCall('dropCoord', { lay: L ? L.id : '' }); } catch (e) {} }
+  if (L && typeof workerHasCoord !== 'undefined') {   /* 1229b C3 复查：主线程标记表同步清 */
+    for (var _wk4 in workerHasCoord) { if (_wk4.indexOf('|' + L.id + '|') >= 0) delete workerHasCoord[_wk4]; }
+  }
   if (L && L.sitePosBuf && GLS && GLS.gl) {
     try {
       GLS.gl.deleteBuffer(L.sitePosBuf);
@@ -1884,6 +1901,7 @@ function removeLayer(L) {
   if (STATE.hlCell && STATE.hlCell.L === L) STATE.hlCell = null;
   if (STATE.coordPick && STATE.coordPick.near && STATE.coordPick.near.L === L) { STATE.coordPick = null; try { updateToolPanel(); } catch (e) {} }
   if (selected === L) selected = layers.length ? layers[layers.length - 1] : null;
+  pruneSiteGroupFilter();   /* 1229b B3：删层后清掉已不存在的分组过滤，避免新选中层整层被过滤 */
   renderLayerList(); renderLegend();
   /* 选区还开着时重算统计，避免引用已删图层的数据 */
   if (currentSel()) applySelection();
@@ -3667,7 +3685,7 @@ function applySelection() {
   var sel = currentSel();
   var test = makeSelTest(sel);
   if (!test) { STATE.selStats = null; updateToolPanel(); return; }
-  var counts = [0, 0, 0, 0, 0, 0, 0], total = 0, rsum = 0, rn = 0, ssum = 0, sn = 0;
+  var counts = [0, 0, 0, 0, 0, 0, 0], total = 0, bandTotal = 0, rsum = 0, rn = 0, ssum = 0, sn = 0;
   /* 均值加权口径（与场景统计 stCompute 一致）：有 MRCnt 列则按采样数加权，否则退回栅格算术平均 */
   var rsumW = 0, rw = 0, ssumW = 0, sw = 0;
   var poor = 0;   /* 质差栅格数：5G 栅格105覆盖率<80% 或平均SINR<-3；4G 栅格110覆盖率<80% */
@@ -3693,7 +3711,7 @@ function applySelection() {
     var cityOk = (L.citySel !== '*' && L.cityIdx);
     var cityWant = cityOk ? parseInt(L.citySel, 10) : -1;
     var hasFilter = rowFilterOn(L);
-    var bfOn = !!(STATE.bandFilter && STATE.bandFilter.size);
+    var bfOn = !!(STATE.bandFilter && STATE.bandFilter.size && (!STATE.bandFilterMode || mode === STATE.bandFilterMode));   /* 1229b B3 */
     var n = L.ds.n;
     for (var i = 0; i < n; i++) {
       var x = L.mx[i], y = L.my[i];
@@ -3705,6 +3723,9 @@ function applySelection() {
       if (bfOn && _sameMode) { if (b < 0 || !STATE.bandFilter.has(b)) continue; }
       else if (!gridRowHas(L, i)) continue;
       if (b >= 0 && b < counts.length) counts[b]++;
+      /* 1229b C12：档位分布分母只算同模式层计入的行——不同模式层进 total
+         但不进 counts，拿 total 做分母百分比加不满 100% */
+      if (_sameMode) bandTotal++;
       total++;
       if (rsrp) {
         var r = rsrp[i];
@@ -3775,7 +3796,7 @@ function applySelection() {
   }
   STATE.lastResult = 'select';
   STATE.selStats = {
-    counts: counts, total: total, poor: poor, bandMode: selMode,
+    counts: counts, total: total, bandTotal: bandTotal, poor: poor, bandMode: selMode,
     rsrpMean: rw > 0 ? rsumW / rw : (rn ? rsum / rn : null),
     sinrMean: sw > 0 ? ssumW / sw : (sn ? ssum / sn : null),
     meanWeighted: rw > 0 || sw > 0,
@@ -3945,7 +3966,7 @@ function statTableHtml() {
     h += '<tr><td class="sw"><i style="background:' + gm.fill[i] + '"></i></td>' +
       '<td class="band">' + gm.bands[i].label + '</td>' +
       '<td class="num">' + s.counts[i].toLocaleString() + '</td>' +
-      '<td class="pct">' + (s.counts[i] * 100 / s.total).toFixed(2) + '%</td></tr>';
+      '<td class="pct">' + (s.counts[i] * 100 / (s.bandTotal || s.total)).toFixed(2) + '%</td></tr>';
   }
   return h + '</table>' + _circEd;
 }
@@ -4959,6 +4980,7 @@ async function loadFilesBatch(fileList) {
   }
   /* 导入完成后把当前地市筛选补写到新图层（工参/边界在构建路径里没写） */
   if (typeof applyCityToAllLayers === 'function') { applyCityToAllLayers(); scheduleDraw(); }
+  if (currentSel()) applySelection();   /* 1229b B4：新导入的栅格层进选区统计 */
 }
 
 /* ============================ 14. 事件绑定 ============================ */
@@ -5486,7 +5508,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1229c';
+    var workerUrl = 'worker.js?v=1229d';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
@@ -6182,6 +6204,7 @@ function gcpSelectCell(val) {
   var col = gcpNameCol(L);
   if (!L || !col || val == null || val === '') return;
   L.cellSel = { col: col, val: String(val) };
+  if (typeof ST !== 'undefined') ST.gen = (ST.gen || 0) + 1;   /* 1229b C2：计算中选小区作废在途统计导出 */
   var inp = document.getElementById('gcpSearch');
   if (inp) inp.value = String(val);
   gcpRenderSug();
@@ -6193,6 +6216,7 @@ function gcpSelectCell(val) {
   gcpSyncBtn();
 }
 function gcpClearCell() {
+  if (typeof ST !== 'undefined') ST.gen = (ST.gen || 0) + 1;   /* 1229b C2 */
   /* 1228a：清全部栅格层的选区（勾没勾都清）——面板只列勾选层，关层后当前层为空，
      只清当前层会让隐藏层的选区成孤儿、高亮与注记聚焦清不掉 */
   for (var i = 0; i < layers.length; i++) {
@@ -6585,7 +6609,7 @@ function stCompute(sceneIdxs, done) {
   var scenes = [];
   for (var si = 0; si < sceneIdxs.length; si++) {
     var pg = L.polygons[sceneIdxs[si]];
-    if (!pg) continue;
+    if (!pg || pg._pass === false) continue;   /* 1229b D1：被边界筛选掉的场景不进统计（与查询/清单同口径） */
     vRingsOf(pg);
     if (!pg._ringsMerc || !pg._ringsMerc.length) continue;
     var bb = pg._bbox || polyBBoxMerc(pg);
@@ -6634,14 +6658,21 @@ function stCompute(sceneIdxs, done) {
   /* 按栅格图层分别累计：多个运营商/制式的栅格不再汇总到一起，导出时一层一个 sheet */
   var acc = grids.map(function () { return scenes.map(newAcc); });
   var work = grids.map(function (g, gi2) {
-    return { g: g, gi: gi2, i: 0, n: g.mx.length, useW: !!g.ds.num[g.cntCol], drop: 0 };
+    /* 1229b D1：栅格行认地市与图例档位过滤（与选区统计面板同口径） */
+    var _gm2 = g.bandMode || gridModeOf(g);
+    return { g: g, gi: gi2, i: 0, n: g.mx.length, useW: !!g.ds.num[g.cntCol], drop: 0,
+             cityOk: !!(g.citySel && g.citySel !== '*' && g.cityIdx),
+             cityWant: (g.citySel && g.citySel !== '*') ? parseInt(g.citySel, 10) : -1,
+             cityNone: g.citySel === 'none',
+             bfOn: !!(STATE.bandFilter && STATE.bandFilter.size && (!STATE.bandFilterMode || _gm2 === STATE.bandFilterMode)),
+             bfMode: _gm2 };
   });
   var totalPts = 0;
   work.forEach(function (w) { totalPts += w.n; });
   var wi = 0;
 
   function step() {
-    if ((ST.gen || 0) !== _stGen) { done(null, '计算期间图层发生了变化（增删图层、改勾选、切换统计图层或制式），请重新导出'); return; }
+    if ((ST.gen || 0) !== _stGen) { done(null, '计算期间图层发生了变化（增删图层、改勾选/筛选/地市/底图、切换统计图层或制式），请重新导出'); return; }
     var t0 = Date.now();
     while (wi < work.length && Date.now() - t0 < 40) {
       var w = work[wi], g = w.g, mx = g.mx, my = g.my;
@@ -6655,6 +6686,9 @@ function stCompute(sceneIdxs, done) {
         if (x < gx0 || x > gx1 || y < gy0 || y > gy1) continue;
         var cand = gidx.get(Math.floor((x - gx0) / cell) * 128 + Math.floor((y - gy0) / cell));
         if (!cand) continue;
+        if (w.cityNone) continue;   /* 1229b D1 */
+        if (w.cityOk && g.cityIdx[w.i] !== w.cityWant) continue;
+        if (w.bfOn) { var _bb2 = gridRowBand(g, w.i, w.bfMode); if (_bb2 < 0 || !STATE.bandFilter.has(_bb2)) continue; }
         if (rowFilterOn(g) && !matchConds(g, w.i)) continue;   /* #12：场景统计也认栅格筛选；1107e：小区单选同理 */
         for (var ci = 0; ci < cand.length; ci++) {
           var sc = scenes[cand[ci]];
@@ -6799,18 +6833,19 @@ function stExport(all, opts) {
   var cityFilter = (typeof STATE !== 'undefined' && STATE.cityFilter) ? STATE.cityFilter : '*';
   if (all) {
     for (var i = 0; i < L.polygons.length; i++) idxs.push(i);
-    if (cityFilter && cityFilter !== '*' && typeof vecCityMatcher === 'function') {
-      var cityMatcher = vecCityMatcher(L.polygons, CITY_NAMES[cityFilter] || cityFilter, cityFilter);
-      if (cityMatcher) {
-        idxs = idxs.filter(function (ix) { return cityMatcher(L.polygons[ix].props || {}); });
-        if (!idxs.length) { showErr('当前地市下该图层没有场景'); return; }
-      }
-    }
   }
   else {
     if (ST.selScene < 0) { showErr('先查询并选中一个场景，或清除后导出全部'); return; }
     idxs.push(ST.selScene);
   }
+  /* 1229b D1：导出与画面同口径——被边界筛选掉的场景不进统计导出（与小区清单一致），
+     地市对单场景同样生效 */
+  idxs = idxs.filter(function (ix) { var _pg = L.polygons[ix]; return _pg && _pg._pass !== false; });
+  if (cityFilter && cityFilter !== '*' && typeof vecCityMatcher === 'function') {
+    var cityMatcher = vecCityMatcher(L.polygons, CITY_NAMES[cityFilter] || cityFilter, cityFilter);
+    if (cityMatcher) idxs = idxs.filter(function (ix) { return cityMatcher(L.polygons[ix].props || {}); });
+  }
+  if (!idxs.length) { showErr(all ? '当前地市/筛选下该图层没有场景' : '当前场景不在当前地市/筛选范围内，请重新选择或清除后导出全部'); return; }
   ST.busy = true;
   var bq = document.getElementById('stQuery'), bc = document.getElementById('stClear'), be = document.getElementById('stExport');
   if (bq) bq.disabled = true; if (bc) bc.disabled = true; if (be) be.disabled = true;
