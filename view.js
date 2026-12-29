@@ -1082,6 +1082,21 @@ function roundRect(c, x, y, w, h, r) {
    无描边时每档合成一个 path 一次 fill：原来每格一次 fillRect，几十万次 canvas 调用是主要耗时；
    合并后只有 6 次 fill。格子本身不重叠（栅格），近看与逐个 fillRect 像素一致；
    远看亚像素格子不再重复叠加，颜色反而更干净 */
+/* 1229g 缝线修复：mx/my 是 Float32Array，墨卡托坐标量级（x 约 1.3e7、y 约 4e6）
+   下量化步长约 1m/0.5m，相邻格中心间距周期性比真实步长多出近 1m，而绘制宽度
+   按精确步长算，周期性透出底图细白线（实测 z17 缝距 443px≈22 格，与量化周期
+   吻合）。修法：绘制尺寸按量化步长外扩（只动绘制，拾取/统计口径不变）；
+   同档重叠无副作用，异档边界糊不到 1px。返回 [padW, padH]（CSS px，总外扩量）。 */
+function gridSeamPad(box, t) {
+  function ulp(v) {
+    var a = Math.abs(v);
+    if (!(a > 1)) return 0;
+    return Math.pow(2, Math.floor(Math.log2(a)) - 23);
+  }
+  var cx = (box[0] + box[2]) * 0.5, cy = (box[1] + box[3]) * 0.5;
+  return [ulp(cx) * Math.abs(t[0]) + 0.6, ulp(cy) * Math.abs(t[3]) + 0.6];
+}
+
 function paintCells(c, L, t, w, h, box, cw, ch, selTest, inside) {
   var mx = L.mx, my = L.my;
   var t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3], t4 = t[4], t5 = t[5];
@@ -1148,13 +1163,14 @@ function drawGrid(c, L, t, w, h, box, frameSel, frameSelTest) {
     ? (_selNow ? (frameSelTest || makeSelTest(_selNow)) : null)
     : makeSelTest(_selNow);
   if (!agg) {
+    var _pad = gridSeamPad(box, t);   /* 1229g：外扩盖量化缝 */
     if (st) {
       /* 有选区时：只画选区内，选区外不画 */
       c.globalAlpha = gAlpha;
-      paintCells(c, L, t, w, h, box, cw, ch, st, true);
+      paintCells(c, L, t, w, h, box, cw + _pad[0], ch + _pad[1], st, true);
     } else {
       c.globalAlpha = gAlpha;
-      paintCells(c, L, t, w, h, box, cw, ch, null, false);
+      paintCells(c, L, t, w, h, box, cw + _pad[0], ch + _pad[1], null, false);
     }
     c.globalAlpha = alpha0;
     return;
@@ -1207,7 +1223,7 @@ function drawGrid(c, L, t, w, h, box, frameSel, frameSelTest) {
       var oo = arr[q];
       var gx = (oo % cols) * cell;
       var gy = ((oo / cols) | 0) * cell;
-      c.fillRect(gx, gy, cell, cell);
+      c.fillRect(gx - 0.25, gy - 0.25, cell + 0.5, cell + 0.5);   /* 1229g：外扩盖 AA 缝 */
     }
   }
   c.globalAlpha = alpha0;
@@ -1534,37 +1550,43 @@ function glsInit() {
       'uniform int u_grpFltOn;\n' + /* 0 不过滤；1 按 u_grpOn 数组裁（图例多选） */
       'uniform int u_grpOn[128];\n' + /* 分组序号→1 画 / 0 不画；过滤开启时序号 ≥128 的分组不画（与 Canvas 路径一致） */
       'out vec3 v_col;\n' +
+      'out vec2 v_off;\n' +    /* 1229g 边缘羽化：距站址像素偏移 */
+      'out vec2 v_par;\n' +    /* (半径px, 半波束弧度) */
+      'out vec2 v_dir;\n' +    /* 扇区中心方向 (cos,sin) */
       'void main() {\n' +
       '  if (u_sub > 1.5 && mod(float(gl_InstanceID), u_sub) > 0.5) {\n' +
-      '    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_col = vec3(0.0); return;\n' +
+      '    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_col = vec3(0.0); v_off = vec2(0.0); v_par = vec2(1.0, 3.1415926); v_dir = vec2(1.0, 0.0); return;\n' +
       '  }\n' +
       '  if (u_citySel > -0.5 && abs(a_city - u_citySel) > 0.5) {\n' +
-      '    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_col = vec3(0.0); return;\n' +
+      '    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_col = vec3(0.0); v_off = vec2(0.0); v_par = vec2(1.0, 3.1415926); v_dir = vec2(1.0, 0.0); return;\n' +
       '  }\n' +
       '  if (u_grpFltOn > 0) {\n' +
       '    int _gi = int(a_grp + 0.5);\n' +
       '    if (_gi >= 128 || u_grpOn[_gi] == 0) {\n' +
-      '      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_col = vec3(0.0); return;\n' +
+      '      gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_col = vec3(0.0); v_off = vec2(0.0); v_par = vec2(1.0, 3.1415926); v_dir = vec2(1.0, 0.0); return;\n' +
       '    }\n' +
       '  }\n' +
       '  vec2 sp = vec2(u_t0.x*a_pos.x + u_t0.z*a_pos.y + u_t1.x,\n' +
       '                u_t0.y*a_pos.x + u_t0.w*a_pos.y + u_t1.y);\n' +
       '  vec2 off = vec2(0.0);\n' +
-      '  if (a_t > -0.5) {\n' +
-      '    float ang, rad;\n' +
-      '    if (a_azk.y < 0.5) {\n' +
-      '      float hb = (u_band > 0.5 && a_rb.y > 0.0) ? a_rb.y : u_half;\n' +
-      '      ang = a_azk.x - hb - 1.5707963 + a_t*hb*2.0;\n' +
-      '      rad = (u_band > 0.5 && a_rb.x > 0.0) ? a_rb.x*u_t0.x/u_cosLat : u_R;\n' +
-      '    } else if (a_azk.y < 1.5) {\n' +
-      '      ang = a_t*6.2831853;\n' +
-      '      rad = u_dotR;\n' +
-      '    } else {\n' +
-      '      ang = a_t*6.2831853;\n' +
-      '      rad = 1.5;\n' +
-      '    }\n' +
-      '    off = vec2(cos(ang), sin(ang))*rad;\n' +
+      '  float rad, hb, azc;\n' +
+      '  if (a_azk.y < 0.5) {\n' +
+      '    hb = (u_band > 0.5 && a_rb.y > 0.0) ? a_rb.y : u_half;\n' +
+      '    rad = (u_band > 0.5 && a_rb.x > 0.0) ? a_rb.x*u_t0.x/u_cosLat : u_R;\n' +
+      '    azc = a_azk.x - 1.5707963;\n' +
+      '  } else if (a_azk.y < 1.5) {\n' +
+      '    hb = 3.1415926; rad = u_dotR; azc = 0.0;\n' +
+      '  } else {\n' +
+      '    hb = 3.1415926; rad = 1.5; azc = 0.0;\n' +
       '  }\n' +
+      '  v_par = vec2(rad, hb);\n' +
+      '  v_dir = vec2(cos(azc), sin(azc));\n' +
+      '  if (a_t > -0.5) {\n' +
+      '    float hbx = hb + 1.0/max(rad, 1.0);\n' +   /* 1229g：几何外扩约1px供羽化 */
+      '    float ang = (a_azk.y < 0.5) ? (azc - hbx + a_t*hbx*2.0) : (a_t*6.2831853);\n' +
+      '    off = vec2(cos(ang), sin(ang))*(rad + 1.0);\n' +
+      '  }\n' +
+      '  v_off = off;\n' +
       '  vec2 px = sp + off;\n' +
       '  vec2 ndc = vec2(px.x/u_size.x*2.0-1.0, 1.0-px.y/u_size.y*2.0);\n' +
       '  gl_Position = vec4(ndc, 0.0, 1.0);\n' +
@@ -1574,9 +1596,21 @@ function glsInit() {
       '#version 300 es\n' +
       'precision mediump float;\n' +
       'in vec3 v_col;\n' +
+      'in vec2 v_off;\n' +
+      'in vec2 v_par;\n' +
+      'in vec2 v_dir;\n' +
       'uniform float u_alpha;\n' +
       'out vec4 o_col;\n' +
-      'void main() { o_col = vec4(v_col, u_alpha); }\n';
+      'void main() {\n' +
+      '  float r = length(v_off);\n' +
+      '  float dArc = v_par.x - r;\n' +
+      '  float lx = dot(v_off, v_dir);\n' +
+      '  float ly = dot(v_off, vec2(-v_dir.y, v_dir.x));\n' +
+      '  float dEdge = (v_par.y > 3.0) ? 1000.0 : (lx*sin(v_par.y) - abs(ly)*cos(v_par.y));\n' +
+      '  float d = min(dArc, dEdge);\n' +
+      '  float cov = smoothstep(-0.5, 0.5, d);\n' +   /* 1229g：约1px羽化去阶梯（无MSAA） */
+      '  o_col = vec4(v_col, u_alpha*cov);\n' +
+      '}\n';
     var vs = glrCompile(gl, gl.VERTEX_SHADER, vsFan);
     var fs = glrCompile(gl, gl.FRAGMENT_SHADER, fsFan);
     if (!vs || !fs) return false;
@@ -1618,8 +1652,8 @@ function glsInit() {
       '  float d = length(pc) * 2.0;\n' +
       '  if (d > 1.0) discard;\n' +
       '  vec3 col = vec3(1.0);\n' +
-      '  if (d > 0.72) col = vec3(0.1);   /* 描边 */\n' +
-      '  o_col = vec4(col, 1.0);\n' +
+      '  if (d > 0.72) col = vec3(0.1);\n' +
+      '  o_col = vec4(col, smoothstep(1.0, 0.82, d));\n' +
       '}\n';
     var vs2 = glrCompile(gl, gl.VERTEX_SHADER, vsPt);
     var fs2 = glrCompile(gl, gl.FRAGMENT_SHADER, fsPt);
@@ -2026,6 +2060,8 @@ function glDrawGrid(L, t, w, h, box, dpr, clear) {
   if (!(cosLat > 0.05)) cosLat = 0.05;
   var cellW = Math.max(0.8, (L.dLon || 0.0002) * DEG2MERC * Math.abs(t[0]));
   var cellH = Math.max(0.8, (L.dLat || 0.00018) * DEG2MERC / cosLat * Math.abs(t[3]));
+  var _gpad = gridSeamPad(box, t);   /* 1229g：外扩盖 Float32 量化缝 */
+  cellW += _gpad[0]; cellH += _gpad[1];
 
   gl.useProgram(GLR.prog);
   gl.bindBuffer(gl.ARRAY_BUFFER, GLR.cornerBuf);
