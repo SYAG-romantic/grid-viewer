@@ -3424,7 +3424,7 @@ function currentSel() {
       }
       return { type: 'rect', b: [_bx0, _by0, _bx1, _by1] };
     }
-    return { type: 'poly', pts: STATE.polyPts.map(function (p) { return [p[0], p[1]]; }), rings: STATE.polyRings || null };
+    return { type: 'poly', pts: STATE.polyPts.map(function (p) { return [p[0], p[1]]; }), rings: STATE.sceneSel ? (STATE.polyRings || null) : null };   /* 1229a：rings 只属于场景选区，手动多边形/手绘绝不借用残留的场景环 */
   }
   if (STATE.selBox) return { type: 'rect', b: STATE.selBox.slice() };
   return null;
@@ -3523,6 +3523,20 @@ function reprojectMeasurements(oldGcj) {
   if (typeof updateToolPanel === 'function') updateToolPanel();
 }
 
+/* 1229a：选区状态只有一个主人。手动框选/场景选区切换时清掉其它类型的残留，
+   否则 currentSel 的优先级（圆>多边形>矩形）或残留 polyRings 会让新框选仍按旧选区
+   判定——统计窗口出来了，框内栅格点却被判在选区外不画。keep 为要保留的类型。 */
+function clearSelState(keep) {
+  if (keep !== 'rect') STATE.selBox = null;
+  if (keep !== 'circle') STATE.selCircle = null;
+  if (keep !== 'poly') { STATE.polyPts = []; STATE.polyDone = false; }
+  STATE.polyRings = null;
+  STATE.sceneSel = false;
+  STATE.sceneName = null;
+  STATE.hlPoly = null;
+  if (typeof ST !== 'undefined') ST.selScene = -1;
+}
+
 /* 切换子工具。同组内换子工具要清掉上一项的绘制状态 */
 function setTool(id) {
   var prev = STATE.tool;
@@ -3533,9 +3547,9 @@ function setTool(id) {
      已完成的结果（量测/选区）留在图上 */
   if (prev && prev !== id) {
     STATE.measPts = []; STATE.measCursor = null; STATE.measDone = false;
-    STATE.selBox = null; STATE.selDrag = null; STATE.selStats = null;
-    STATE.polyPts = []; STATE.polyCursor = null; STATE.polyDone = false;
-    STATE.selCircle = null; STATE.selCircleDrag = null;
+    STATE.selDrag = null; STATE.selStats = null; STATE.polyCursor = null;
+    STATE.selCircleDrag = null;
+    clearSelState();   /* 1229a：含 polyRings/场景标记，不留孤儿选区 */
     STATE.measKind = ''; STATE.lastResult = '';
   }
   STATE.tool = id;
@@ -3553,9 +3567,9 @@ function setTool(id) {
 function clearTool() {
   STATE.tool = '';
   STATE.measPts = []; STATE.measCursor = null; STATE.measDone = false; STATE.measKind = '';
-  STATE.selBox = null; STATE.selDrag = null; STATE.selStats = null;
-  STATE.polyPts = []; STATE.polyCursor = null; STATE.polyDone = false;
-  STATE.selCircle = null; STATE.selCircleDrag = null;
+  STATE.selDrag = null; STATE.selStats = null; STATE.polyCursor = null;
+  STATE.selCircleDrag = null;
+  clearSelState();   /* 1229a：含 polyRings/场景标记 */
   STATE.coordPick = null;
   STATE.lastResult = '';
   var wrap = document.getElementById('mapwrap');
@@ -3617,6 +3631,7 @@ function finishPoly() {
   if (STATE.polyDone || P.length < 3) return;
   dedupeTail(P);
   if (P.length < 3) return;
+  clearSelState('poly');   /* 1229a：手动多边形接管，清旧圆/矩形/场景环 */
   STATE.polyDone = true;
   STATE.polyCursor = null;
   STATE.lastResult = 'select';
@@ -4032,7 +4047,7 @@ function updateToolPanel() {
     title = TOOLS[STATE.measKind].label;
     html = measureHtml();
   } else if (STATE.selStats) {
-    if (STATE.sceneName) {
+    if (STATE.sceneName && STATE.sceneSel) {
       title = STATE.sceneName;
     } else {
       title = '选区统计';
@@ -4045,14 +4060,16 @@ function updateToolPanel() {
   if (!html) { p.classList.remove('show'); return; }
   var wasHidden = !p.classList.contains('show');
   var _tpT = document.getElementById('tpTitle');
-  if (STATE.sceneName && STATE.selStats) {
+  if (STATE.sceneName && STATE.sceneSel && STATE.selStats) {
     _tpT.innerHTML = esc(title) + '<div style="font-size:11px;font-weight:400;color:var(--fg3);margin-top:2px">选区统计</div>';
   } else {
     _tpT.textContent = title;
   }
   document.getElementById('tpBody').innerHTML = html;
   p.classList.add('show');
-  if (wasHidden && p.__clamp) p.__clamp();
+  /* 1229a：内容变宽/变高后也要重新夹回屏幕内（多栅格层统计行数变多时，
+     只在面板从隐藏到显示时 clamp 会让已显示的面板长出屏幕、数值被挡） */
+  if (p.__clamp) p.__clamp();
   var cab = document.getElementById('tpCopy');
   if (cab) cab.onclick = copyCoords;
   var cg = document.getElementById('circGo');
@@ -4480,7 +4497,10 @@ function initTools() {
     if (!p) return;
     if (STATE.tool === 'rect') STATE.selDrag = [p[0], p[1], p[0], p[1]];
     else if (STATE.tool === 'radius') STATE.selCircleDrag = { c: p, r: 0 };
-    else if (STATE.tool === 'free') STATE.polyPts = [p];
+    else if (STATE.tool === 'free') {
+      clearSelState('poly');   /* 1229a：手绘接管，清旧圆/矩形/场景环 */
+      STATE.polyPts = [p]; STATE.polyDone = false; STATE.selStats = null;
+    }
     try { wrap.setPointerCapture(e.pointerId); } catch (er) { }
   }, CAP);
 
@@ -4537,11 +4557,7 @@ function initTools() {
         normalizeBox(STATE.selDrag);
         if (STATE.selDrag[2] - STATE.selDrag[0] > 0 && STATE.selDrag[3] - STATE.selDrag[1] > 0) {
           STATE.selBox = STATE.selDrag.slice();
-          /* 手动框选接管：清掉统计查中的场景选区（与圆/多边形工具同口径） */
-          if (STATE.sceneSel) {
-            STATE.sceneSel = false; STATE.polyPts = []; STATE.polyDone = false; STATE.selStats = null;
-            ST.selScene = -1;
-          }
+          clearSelState('rect');   /* 1229a：矩形接管，清旧圆/多边形/场景环 */
           applySelection();
         }
       }
@@ -4552,10 +4568,7 @@ function initTools() {
     if (t === 'radius') {
       if (STATE.selCircleDrag && STATE.selCircleDrag.r > 0) {
         STATE.selCircle = { c: STATE.selCircleDrag.c.slice(), r: STATE.selCircleDrag.r };
-        if (STATE.sceneSel) {
-          STATE.sceneSel = false; STATE.polyPts = []; STATE.polyDone = false; STATE.selStats = null;
-          ST.selScene = -1;
-        }
+        clearSelState('circle');   /* 1229a：圆形接管，清旧矩形/多边形/场景环 */
         applySelection();
       }
       STATE.selCircleDrag = null;
@@ -4564,11 +4577,8 @@ function initTools() {
     }
     if (t === 'free') {
       if (STATE.polyPts.length >= 3) {
+        clearSelState('poly');   /* 1229a：手绘接管，清旧圆/矩形/场景环 */
         STATE.polyDone = true; STATE.lastResult = 'select';
-        if (STATE.sceneSel) {
-          STATE.sceneSel = false; STATE.polyRings = null; STATE.selStats = null;
-          if (typeof ST !== 'undefined') ST.selScene = -1;
-        }
         applySelection(); exitTool();
       } else { STATE.polyPts = []; updateToolPanel(); scheduleDraw(); }
       return;
@@ -4656,7 +4666,10 @@ function onToolClick(t, e, p) {
     return;                       /* 拾取工具连续可用，不自动退出 */
   }
   if (t === 'poly') {
-    if (STATE.polyDone) { STATE.polyPts = []; STATE.polyDone = false; STATE.selStats = null; STATE.sceneSel = false; if (typeof ST !== 'undefined') ST.selScene = -1; }
+    if (STATE.polyDone || !STATE.polyPts.length) {
+      clearSelState('poly');   /* 1229a：新多边形第一点即接管，清旧圆/矩形/场景环 */
+      STATE.polyPts = []; STATE.polyDone = false; STATE.selStats = null;
+    }
     STATE.polyPts.push(p);
     STATE.polyCursor = null;
     updateToolPanel();
@@ -5473,7 +5486,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1228a';
+    var workerUrl = 'worker.js?v=1229a';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
