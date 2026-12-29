@@ -377,11 +377,12 @@ function cleanFilters(rows) {
       var n = _fltNumOrNull(r.v1);
       if (n === null || n === undefined) return;
       out.push({ field: r.field, op: op, v1: n, v2: null, s: null });
-    } else {
+    } else if (op === 'eq' || op === 'ne' || op === 'contains') {
       var s = (r.s != null) ? String(r.s) : ((r.v1 != null) ? String(r.v1) : '');
       if (s === '') return;
       out.push({ field: r.field, op: op, v1: null, v2: null, s: s });
     }
+    /* 1229f B11：未知 op 直接丢弃——旧写法原样保留，matchConds 认不出就恒通过、筛选静默失效 */
   });
   return out;
 }
@@ -676,12 +677,12 @@ function fldDselHtml(id, cur, options, cls) {
   for (var i = 0; i < options.length; i++) if (options[i].v === cur) curT = options[i].t;
   if (!curT && options.length) curT = options[0].t;
   var h = '<div class="dsel' + (cls ? ' ' + cls : '') + '" id="' + id + 'Dsel" style="width:100%">' +
-    '<button type="button" class="dsel-btn" aria-haspopup="listbox" aria-expanded="false" style="width:100%">' +
+    '<button type="button" class="dsel-btn" aria-haspopup="listbox" aria-expanded="false" style="width:100%" title="' + esc(curT) + '">' +
     '<b id="' + id + 'Cur">' + esc(curT) + '</b>' +
     '<svg class="chev" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>' +
     '<div class="dsel-pop" role="listbox">';
   for (i = 0; i < options.length; i++) {
-    h += '<button type="button" role="option" data-v="' + esc(options[i].v) + '"' +
+    h += '<button type="button" role="option" data-v="' + esc(options[i].v) + '" title="' + esc(options[i].t) + '"' +
       (options[i].v === cur ? ' class="on"' : '') + '><span>' + esc(options[i].t) + '</span></button>';
   }
   h += '</div></div>';
@@ -796,6 +797,7 @@ function fldDselBind(id, onPick) {
       if (_lbl) {
         var _sp = b.querySelector('span');
         _lbl.textContent = _sp ? _sp.textContent : b.textContent;
+        btn.title = _lbl.textContent;   /* 1229f A7 */
       }
       if (onPick) onPick(b.getAttribute('data-v'));
       close();
@@ -955,7 +957,7 @@ function renderClassList() {
     var v2 = order[j];
     var hex = rgbaToHex(T.colorMap[v2] || ('rgba(' + SITE_PALETTE[j % SITE_PALETTE.length].join(',') + ',1)'));
     h += '<div class="fld-cls"><input type="color" value="' + hex + '" data-cls="' + esc(v2) + '">' +
-      '<span>' + esc(v2) + '</span></div>';
+      '<span title="' + esc(v2) + '">' + esc(v2) + '</span></div>';
   }
   box.innerHTML = h;
   Array.prototype.forEach.call(box.querySelectorAll('input[type=color]'), function (inp) {
@@ -1229,6 +1231,7 @@ function selectLayer(L) {
   }
   renderLayerList();
   renderLegend();
+  if (typeof saveViewState === 'function') saveViewState();   /* 1229f B15：选中图层持久化 */
 }
 
 /* 增强搜索：小区名 + CGI。
@@ -1424,6 +1427,7 @@ function showJumpResults(res, kw) {
           box.style.display = 'none';
           return;
         }
+        if (!r.L.mx || !r.L.my) return;   /* 1229f C4：恢复窗口未投影不直读坐标 */
         var x = r.L.mx[r.i], y = r.L.my[r.i];
         if (!isFinite(x) || !isFinite(y)) return;
         STATE.hlCell = { L: r.L, i: r.i };
@@ -1475,6 +1479,13 @@ function splitRowsForSheets(rows, maxDataRows) {
   for (var i = 0; i < rows.length; i += max) out.push(rows.slice(i, i + max));
   return out;
 }
+/* 1229f D8：导出文件名段统一净化+限长（非法字符→_，每段 ≤60 字符），
+   防图层/场景名超长或含非法字符时下载被截断/失败且无提示。 */
+function safeFilePart(v, fallback) {
+  var t = String(v == null ? '' : v).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
+  if (t.length > 60) t = t.slice(0, 60);
+  return t || (fallback || '导出');
+}
 /* 分 sheet 命名：第一份用原名，之后加 _2、_3……（与统计 sheet 去重口径一致）。 */
 function sheetNameFor(base, part) {
   return part === 0 ? base : base + '_' + (part + 1);
@@ -1523,7 +1534,7 @@ function collectSiteExportRows(matchFn, cap) {
       if (truncated) break;
     }
     if (idxs.length) {
-      hits.push({ L: L, ds: ds, idxs: idxs, scenes: scenes, is5g: (L.rat === '5G') });
+      hits.push({ L: L, ds: ds, idxs: idxs, scenes: scenes, is5g: (L.rat === '5G'), ratUnknown: (L.rat !== '4G' && L.rat !== '5G') });   /* 1229f D9 */
       for (var cj = 0; cj < ds.columns.length; cj++) {
         if (!seenCol[ds.columns[cj]]) { seenCol[ds.columns[cj]] = 1; unionCols.push(ds.columns[cj]); }
       }
@@ -1537,7 +1548,7 @@ function collectSiteExportRows(matchFn, cap) {
    否则表头为 ['图层',...]（框选导出原样）。经纬度写数值型单元格（与原来一致）。 */
 function siteExportRows(hits, unionCols, withScene) {
   var header = withScene ? ['图层', '场景'].concat(unionCols) : ['图层'].concat(unionCols);
-  var rows4g = [], rows5g = [];
+  var rows4g = [], rows5g = [], rowsUnknown = [];   /* 1229f D9：未识别制式单列，不默默归 4G */
   var off = withScene ? 2 : 1;
   for (var hi = 0; hi < hits.length; hi++) {
     var H = hits[hi];
@@ -1555,10 +1566,10 @@ function siteExportRows(hits, unionCols, withScene) {
       }
       if (_lonPos >= 0) { var _lv = parseFloat(row[off + _lonPos]); if (isFinite(_lv)) row[off + _lonPos] = _lv; }
       if (_latPos >= 0) { var _tv = parseFloat(row[off + _latPos]); if (isFinite(_tv)) row[off + _latPos] = _tv; }
-      if (H.is5g) rows5g.push(row); else rows4g.push(row);
+      if (H.ratUnknown) rowsUnknown.push(row); else if (H.is5g) rows5g.push(row); else rows4g.push(row);
     }
   }
-  return { header: header, rows4g: rows4g, rows5g: rows5g };
+  return { header: header, rows4g: rows4g, rows5g: rows5g, rowsUnknown: rowsUnknown };
 }
 
 /* 1107f：小区清单要写的 sheet 名（不建表，纯算，供统计 sheet 去重占位用）。 */
@@ -1566,8 +1577,10 @@ function siteSheetNames(built) {
   var names = [];
   var n4 = splitRowsForSheets(built.rows4g, XLSX_MAX_ROWS - 1).length;
   var n5 = splitRowsForSheets(built.rows5g, XLSX_MAX_ROWS - 1).length;
+  var nu = splitRowsForSheets(built.rowsUnknown || [], XLSX_MAX_ROWS - 1).length;
   for (var i = 0; i < n4; i++) names.push(sheetNameFor('4G', i));
   for (var i = 0; i < n5; i++) names.push(sheetNameFor('5G', i));
+  for (var i2 = 0; i2 < nu; i2++) names.push(sheetNameFor('未识别', i2));
   return names;
 }
 
@@ -1583,6 +1596,11 @@ function appendSiteSheets(wb, built) {
   });
   parts5.forEach(function (part, pi) {
     var nm = sheetNameFor('5G', pi);
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([built.header].concat(part)), nm);
+    names.push(nm);
+  });
+  splitRowsForSheets(built.rowsUnknown || [], XLSX_MAX_ROWS - 1).forEach(function (part, pi) {
+    var nm = sheetNameFor('未识别', pi);
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([built.header].concat(part)), nm);
     names.push(nm);
   });
@@ -1673,7 +1691,7 @@ function exportBoundarySites() {
   var built = siteExportRows(col.hits, col.unionCols, true);
   built.totalRows = col.totalRows;
   built.sceneSingle = (scenes.length === 1) ? scenes[0].name : null;
-  var tag = built.sceneSingle ? '_' + built.sceneSingle.replace(/[\\/:*?"<>|]/g, '_') : '';
+  var tag = built.sceneSingle ? '_' + safeFilePart(built.sceneSingle, '场景') : '';   /* 1229f D8 */
   built.fileName = stampDate() + '_边界小区' + tag + '_' + built.totalRows + '条.xlsx';
   return built;
 }
@@ -1701,14 +1719,16 @@ function exportByChecked(withSite, withGrid) {
   XLSX.writeFile(wb, site.fileName);
   var n4 = splitRowsForSheets(site.rows4g, XLSX_MAX_ROWS - 1).length;
   var n5 = splitRowsForSheets(site.rows5g, XLSX_MAX_ROWS - 1).length;
+  var nu2 = splitRowsForSheets(site.rowsUnknown || [], XLSX_MAX_ROWS - 1).length;
   var splitNote = '';
   if (n4 > 1 || n5 > 1) {
     var parts = [];
     if (n4 > 1) parts.push('4G 分 ' + n4 + ' 个 sheet');
     if (n5 > 1) parts.push('5G 分 ' + n5 + ' 个 sheet');
+    if (nu2 > 1) parts.push('未识别 分 ' + nu2 + ' 个 sheet');
     splitNote = '；' + parts.join('、');
   }
-  showErr('已导出 ' + site.totalRows + ' 条小区（4G ' + site.rows4g.length + ' 条，5G ' + site.rows5g.length + ' 条）' + splitNote);
+  showErr('已导出 ' + site.totalRows + ' 条小区（4G ' + site.rows4g.length + ' 条，5G ' + site.rows5g.length + ' 条' + ((site.rowsUnknown && site.rowsUnknown.length) ? '，未识别制式 ' + site.rowsUnknown.length + ' 条单列「未识别」sheet' : '') + '）' + splitNote);
 }
 
 function exportSelection() {
@@ -1720,9 +1740,9 @@ function exportSelection() {
     return pointInSel(x, y, sel) ? [''] : null;
   }, 50000);
   var built = siteExportRows(col.hits, col.unionCols, false);
-  var rows4g = built.rows4g, rows5g = built.rows5g;
+  var rows4g = built.rows4g, rows5g = built.rows5g, rowsUnknown = built.rowsUnknown || [];
   var header = built.header;
-  var totalRows = rows4g.length + rows5g.length;
+  var totalRows = rows4g.length + rows5g.length + rowsUnknown.length;
   if (!totalRows) { showErr('选区内没有小区'); return; }
   // 导出 xlsx：4G 和 5G 分两个 sheet
   if (typeof XLSX === 'undefined') { showErr('xlsx 组件未加载，无法导出'); return; }
@@ -1735,9 +1755,13 @@ function exportSelection() {
     var ws5 = XLSX.utils.aoa_to_sheet([header].concat(rows5g));
     XLSX.utils.book_append_sheet(wb, ws5, '5G');
   }
+  if (rowsUnknown.length) {
+    var wsu = XLSX.utils.aoa_to_sheet([header].concat(rowsUnknown));
+    XLSX.utils.book_append_sheet(wb, wsu, '未识别');
+  }
   var _trunc = col.truncated;
   XLSX.writeFile(wb, stampDate() + '_' + (_trunc ? '框选小区_前5万条.xlsx' : '框选小区_' + totalRows + '条.xlsx'));
-  showErr('已导出 ' + totalRows + ' 条小区（4G ' + rows4g.length + ' 条，5G ' + rows5g.length + ' 条）' + (_trunc ? '；已达 5 万条上限，仅导出前 5 万条' : ''));
+  showErr('已导出 ' + totalRows + ' 条小区（4G ' + rows4g.length + ' 条，5G ' + rows5g.length + ' 条' + (rowsUnknown.length ? '，未识别制式 ' + rowsUnknown.length + ' 条单列「未识别」sheet' : '') + '）' + (_trunc ? '；已达 5 万条上限，仅导出前 5 万条' : ''));
 }
 /* 4G/5G 快捷切换 */
 /* 弹窗 8 方向拉伸 */
@@ -1863,6 +1887,17 @@ function bindRatToggle() {
 function removeLayer(L) {
   var i = layers.indexOf(L);
   if (i >= 0) layers.splice(i, 1);
+  /* 1229f B7：栅格模块当前层下标跟着修正，否则删前一层后静默切到下一栅格层 */
+  if (typeof _gcp !== 'undefined' && _gcp && i >= 0) {
+    if (_gcp.layerIdx === i) _gcp.layerIdx = -1;
+    else if (_gcp.layerIdx > i) _gcp.layerIdx--;
+  }
+  if (L) L._glGen = (L._glGen || 0) + 1;   /* 1229f C11：在途 GL 构建结果作废 */
+  /* 1229f B16：删层后瞬时 UI 不残留——归属弹窗关掉、场景列表隐藏、地市下拉同步 */
+  if (STATE._popLayer === L && typeof hidePopup === 'function') { try { hidePopup(); } catch (e) {} }
+  var _slR = document.getElementById('stList');
+  if (_slR) _slR.style.display = 'none';
+  if (typeof syncCityDropdown === 'function') { try { syncCityDropdown(); } catch (e) {} }
   /* 统计模块的图层选择跟着同步：删掉选中的统计图层→恢复默认；删它之前的图层→下标前移 */
   if (typeof ST !== 'undefined') {
     ST.gen = (ST.gen || 0) + 1;
@@ -2322,6 +2357,7 @@ async function putLayerRecords(id, L) {
 }
 
 async function doPutCache() {
+  if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return;   /* 1229f B9：清缓存后排队的旧写入作废 */
   await refreshCacheLimit();   /* 先问浏览器要配额，别用写死的 1GB 去卡大栅格 */
   var manifest = { ver: 3, layers: [], savedAt: Date.now() };
   var total = 0;
@@ -2448,6 +2484,12 @@ async function idbGetCache() {
   return last || null;
 }
 function idbDelCache() {
+  /* 1229f B9：与 doPutCache/updateCacheUi 同走 _cacheChain 串行，
+     否则清缓存与在途写入交错，刚清掉的 manifest 被旧写入复活 */
+  _cacheChain = _cacheChain.then(function () { return doIdbDelCache(); }).catch(function () { });
+  return _cacheChain;
+}
+function doIdbDelCache() {
   /* v3：清空 = 写一份空 manifest（提交点语义），并顺手清掉旧清单引用的图层键 */
   return (async function () {
     var old = null;
@@ -2488,29 +2530,45 @@ function layerUi(L) {
 }
 function applyLayerUi(L, ui) {
   if (!ui) return;
+  /* 1229f B11：恢复字段先过白名单——缓存/旧存档里的失效字段名原样套上会把整层筛空或注记全灭。
+     数据层认 ds.columns；边界层认 fields + 属性键并集（恢复时 fields 可能为空）。 */
+  var _cols = null;
+  if (L.ds && L.ds.columns) _cols = L.ds.columns;
+  else if (L.kind === 'vector') {
+    _cols = (L.fields || []).slice();
+    var _seenC = {};
+    _cols.forEach(function (c) { _seenC[c] = 1; });
+    (L.polygons || []).slice(0, 50).forEach(function (pg) {
+      Object.keys(pg.props || {}).forEach(function (k) { if (!_seenC[k]) { _seenC[k] = 1; _cols.push(k); } });
+    });
+    if (!_cols.length) _cols = null;
+  }
+  function _colOk(c) { return !!c && (!_cols || _cols.indexOf(c) >= 0); }
   if (ui.vis !== undefined) L.visible = !!ui.vis;
   L.labelOn = !!ui.label;
-  if (ui.nameField) L.nameField = ui.nameField;
-  if (ui.nameCol && L.kind === 'site' && ui.nameCol !== L.nameCol) {
+  L.nameField = _colOk(ui.nameField) ? ui.nameField : null;
+  if (_colOk(ui.nameCol) && L.kind === 'site' && ui.nameCol !== L.nameCol) {
     L.nameCol = ui.nameCol;
     if (typeof buildNameIndex === 'function') buildNameIndex(L);
   }
-  L.styleMode = ui.styleMode || null;
-  L.singleColor = ui.singleColor || null;
-  L.colorField = ui.colorField || null;
-  L.colorMap = ui.colorMap || null;
-  L.strokeColor = ui.strokeColor || null;
-  L.lineWidth = ui.lineWidth || null;
-  L.bandOverride = ui.bandOverride || null;
+  L.styleMode = (['single', 'field', 'grade', 'band', 'rat'].indexOf(ui.styleMode) >= 0) ? ui.styleMode : null;
+  L.singleColor = (typeof ui.singleColor === 'string') ? ui.singleColor : null;
+  L.colorField = _colOk(ui.colorField) ? ui.colorField : null;
+  if (L.styleMode === 'field' && !L.colorField) L.styleMode = 'single';
+  L.colorMap = (ui.colorMap && typeof ui.colorMap === 'object') ? ui.colorMap : null;
+  L.strokeColor = (typeof ui.strokeColor === 'string') ? ui.strokeColor : null;
+  L.lineWidth = (isFinite(ui.lineWidth) && ui.lineWidth > 0) ? Math.min(20, Math.max(0.5, ui.lineWidth)) : null;
+  L.bandOverride = (ui.bandOverride && typeof ui.bandOverride === 'object') ? ui.bandOverride : null;
   /* 1107a：旧着色模式（rat/grade/band）已从下拉里删除，缓存里的旧值归一成 single；
      rat 归一时按制式补单色（5G 蓝、4G 红），图层视觉不变 */
   if (L.styleMode === 'rat' || L.styleMode === 'grade' || L.styleMode === 'band') {
     L.styleMode = 'single';
     if (!L.singleColor) L.singleColor = (L.rat === '5G') ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)';
   }
-  L.sectorShape = ui.sectorShape || null;
-  if (ui.opacity != null) L.opacity = ui.opacity;
-  L.gradeField = ui.gradeField || null;
+  L.sectorShape = (ui.sectorShape && typeof ui.sectorShape === 'object') ? ui.sectorShape : null;
+  if (ui.opacity != null && isFinite(ui.opacity)) L.opacity = Math.min(1, Math.max(0, ui.opacity));   /* 1229f B11 */
+  L.gradeField = _colOk(ui.gradeField) ? ui.gradeField : null;
+  if (L.styleMode === 'grade' && !L.gradeField) L.styleMode = 'single';   /* 1229f B11 */
   L.gradeMethod = ui.gradeMethod || null;
   L.gradeN = ui.gradeN || null;
   L.gradeRamp = ui.gradeRamp || null;
@@ -2524,7 +2582,7 @@ function applyLayerUi(L, ui) {
   if (L.styleMode !== 'field') { L.colorField = null; L.colorMap = null; }
   /* 筛选条件：只恢复数据本身，不重建缓冲/桶——恢复流程里投影和重建在后面才跑，
      到时按 L.filters 自动生效（栅格 rebuildBuckets、工参 buildSiteColors 已含筛选口径） */
-  L.filters = cleanFilters(ui.filters || []);
+  L.filters = cleanFilters(ui.filters || []).filter(function (f) { return _colOk(f.field); });   /* 1229f B11：失效字段的筛选丢弃，不整层筛空 */
   /* 1107e 栅格模块的小区单选：只在栅格层上恢复；列还在才恢复，列没了就丢弃，不影响原有筛选。
      不写 L.nameCol：名称列只记在模块自己的 L._gcpNameCol 上（见 gcpNameCol），
      写 L.nameCol 会改动图层属性弹窗「名称」页的下拉预填，属于既有行为。 */
@@ -2544,20 +2602,32 @@ function applyLayerUi(L, ui) {
    用图层名做校验：图层增删会导致下标错位，对不上就跳过，宁可不写也别写错层。 */
 var _uiTimer = null;
 function scheduleCacheUi() {
+  if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return;   /* 1229f B9 */
   if (_uiTimer) clearTimeout(_uiTimer);
   _uiTimer = setTimeout(updateCacheUi, 600);
 }
-async function updateCacheUi() {
+function updateCacheUi() {
   _uiTimer = null;
+  if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return Promise.resolve();   /* 1229f B9：清缓存后不复活 */
+  /* 1229f B9：与 doPutCache/idbDelCache 同链串行，读-改-写 manifest 不交错 */
+  _cacheChain = _cacheChain.then(function () { return doUpdateCacheUi(); }).catch(function () { });
+  return _cacheChain;
+}
+async function doUpdateCacheUi() {
   try {
     var man = await idbGuard(idbGet('manifest', IDB_CACHE), 20000, '读取缓存清单');
     if (!man || !man.layers || !man.layers.length) return;
+    /* 1229f B8：按稳定 cacheId 对齐，不再下标+图层名——同名层/删层移位时旧写法把 ui 写串层 */
+    var byId = {};
+    layers.forEach(function (L) { byId[cacheIdOf(L)] = L; });
     var changed = false;
-    for (var i = 0; i < man.layers.length && i < layers.length; i++) {
-      var e = man.layers[i], L = layers[i];
-      if (!e || !e.ok || !L) continue;
-      if (e.name !== L.name) continue;
+    for (var i = 0; i < man.layers.length; i++) {
+      var e = man.layers[i];
+      if (!e || !e.ok || !e.id) continue;
+      var L = byId[e.id];
+      if (!L) continue;
       e.ui = layerUi(L);
+      e.name = L.name;
       changed = true;
     }
     if (changed) await idbGuard(idbSet('manifest', man, IDB_CACHE), 30000, '更新缓存清单');
@@ -2565,6 +2635,7 @@ async function updateCacheUi() {
 }
 
 function refreshSessionCacheNow() {
+  if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return;   /* 1229f B9 */
   _cacheChain = _cacheChain.then(function () { return doPutCache(); }).catch(function (e) {
     cacheErr = (e && e.message) ? e.message : '写入失败';
     updateRestoreBar();
@@ -2572,6 +2643,7 @@ function refreshSessionCacheNow() {
 }
 function refreshSessionCache() {
   if (global.__NO_SESSION_CACHE) return;
+  if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return;   /* 1229f B9：清缓存后删层/改名不再把缓存写回 */
   if (_vsSuspend > 0) return;   /* 会话恢复进行中：此刻的清层/建层不回写缓存，防止与恢复读竞争 */
   /* 防抖：连续删层/建层只触发一次全量重写 */
   if (_rscTimer) clearTimeout(_rscTimer);
@@ -2584,6 +2656,7 @@ function refreshSessionCache() {
 /* ---- 会话状态：中心/缩放/指标/地市/图层勾选/面板开合，存 localStorage ---- */
 
 var _vsTimer = null;
+var _cacheCleared = false;   /* 1229f B9：清缓存后本会话不再写缓存/viewstate，显式导入新文件时解除 */
 var _vsSkipUnload = false;   /* #29：清缓存后，关页/刷新时不再把当前视图写回 viewstate——
    否则 beforeunload 里的 saveViewState(true) 会把刚清掉的视图设置复活，刷新后仍回旧视图。
    标志只活在本页会话内，刷新后新页重新开始保存。 */
@@ -2592,9 +2665,11 @@ var _vsSuspend = 0;   /* >0 = 会话恢复进行中，挂起自动保存（计�
    大文件解析远超 500ms，中间态会把待恢复的视图覆盖掉 */
 function saveViewState(immediate) {
   if (!map || _vsSuspend > 0) return;
+  if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return;   /* 1229f B9 */
   if (_vsTimer) clearTimeout(_vsTimer);
   var write = function () {
     if (_vsSuspend > 0) return;   /* 定时器持有 write 直接引用，到点必须再查挂起，否则中间态穿透 */
+    if (typeof _cacheCleared !== 'undefined' && _cacheCleared) return;   /* 1229f B9 */
     try {
       var v = map.getView();
       var s = {
@@ -2603,8 +2678,33 @@ function saveViewState(immediate) {
         base: STATE.base,
         vis: layers.map(function (L) { return !!L.visible; }),
         visN: (function () { var o = {}; layers.forEach(function (L) { o[L.name] = !!L.visible; }); return o; })(),
+        /* 1229f B8：显隐按稳定 cacheId 存，同名层不再串；visN 留作旧存档兼容 */
+        visC: (function () { var o = {}; layers.forEach(function (L) { o[cacheIdOf(L)] = !!L.visible; }); return o; })(),
+        /* 1229f B6：制式筛选与「全部」快照一起存，刷新后按钮与显隐一致 */
+        rat: STATE.rat || 'all',
+        ratSnap: (function () {
+          if (!STATE._ratVisSnap) return null;
+          var o = {};
+          STATE._ratVisSnap.forEach(function (vis, L) { if (layers.indexOf(L) >= 0) o[cacheIdOf(L)] = !!vis; });
+          return o;
+        })(),
+        /* 1229f B15：选中层/统计层/图例过滤持久化 */
+        selC: selected ? cacheIdOf(selected) : null,
+        stC: (typeof ST !== 'undefined' && ST.layerId >= 0 && layers[ST.layerId]) ? cacheIdOf(layers[ST.layerId]) : null,
+        siteGrp: STATE.siteGroupFilter ? Array.from(STATE.siteGroupFilter) : [],
+        bandF: STATE.bandFilter ? Array.from(STATE.bandFilter) : [],
+        bandMode: STATE.bandFilterMode || null,
         panel: !document.getElementById('panel').classList.contains('hide')
       };
+      /* 1229f B12：无图层状态下保存（恢复失败/未授权/无缓存）不许抹掉旧存档的显隐与过滤 */
+      if (!layers.length) {
+        var _oldVs = readViewState();
+        if (_oldVs) {
+          ['vis', 'visN', 'visC', 'rat', 'ratSnap', 'selC', 'stC', 'siteGrp', 'bandF', 'bandMode', 'panel', 'base', 'mode', 'city'].forEach(function (k) {
+            if (_oldVs[k] !== undefined) s[k] = _oldVs[k];
+          });
+        }
+      }
       rflog('vs write ' + (immediate ? 'imm' : 'deb') + ' c=' + JSON.stringify(s.c) + ' z=' + s.z);
       lsSet('viewstate', JSON.stringify(s));
     } catch (e) { }
@@ -2631,21 +2731,65 @@ function applyViewState(s) {
     /* 图层已经按旧坐标系投影过，坐标系变了要重算 */
     if (STATE.crsMode !== _beforeCrs && layers.length && typeof reprojectAll === 'function') reprojectAll();
   }
-  if (s.mode && s.mode !== STATE.gridColorMode) applyGridColorMode(s.mode);
+  /* 1229f B11：mode/city 先校验，坏存档不把图层全隐藏或指标写坏 */
+  if (s.mode && ['rsrp', 'sinr', 'cov'].indexOf(s.mode) >= 0 && s.mode !== STATE.gridColorMode) applyGridColorMode(s.mode);
   /* 按频段着色模式已从界面移除：不再从旧 viewstate 恢复 s.band，避免残留的 band:true 让
      styleMode 为空的新工参层偷偷走进频段分支（与面板显示的「单色」不一致） */
   if (s.city) {
-    STATE.cityFilter = s.city;
+    STATE.cityFilter = (s.city === '*' || (typeof CITY_NAMES !== 'undefined' && CITY_NAMES[s.city])) ? s.city : '*';   /* 1229f B11 */
     if (typeof applyCityToAllLayers === 'function') applyCityToAllLayers();
   }
-  if (s.visN) {
+  if (s.visC) {   /* 1229f B8：优先按 cacheId 恢复显隐 */
+    for (var j3 = 0; j3 < layers.length; j3++) {
+      var _cid3 = cacheIdOf(layers[j3]);
+      if (_cid3 in s.visC) layers[j3].visible = !!s.visC[_cid3];
+      else if (s.visN && layers[j3].name in s.visN) layers[j3].visible = !!s.visN[layers[j3].name];
+    }
+  } else if (s.visN) {
     for (var j2 = 0; j2 < layers.length; j2++) {
       if (layers[j2].name in s.visN) layers[j2].visible = !!s.visN[layers[j2].name];
     }
   } else if (s.vis && s.vis.length === layers.length) {
     for (var j = 0; j < layers.length; j++) layers[j].visible = !!s.vis[j];
   }
+  /* 1229f B6：恢复制式筛选状态与快照（不重跑 applyRat，免得覆盖刚恢复的显隐） */
+  if (s.rat && ['all', '4G', '5G'].indexOf(s.rat) >= 0) {
+    STATE.rat = s.rat;
+    if (s.rat !== 'all') {
+      STATE._ratVisSnap = new Map();
+      layers.forEach(function (L) {
+        var _cidR = cacheIdOf(L);
+        if (s.ratSnap && _cidR in s.ratSnap) STATE._ratVisSnap.set(L, !!s.ratSnap[_cidR]);
+        else STATE._ratVisSnap.set(L, (L.rat && L.rat !== s.rat) ? true : !!L.visible);
+      });
+    } else {
+      STATE._ratVisSnap = null;
+    }
+    var _ratCur = document.getElementById('ratCur');
+    if (_ratCur) _ratCur.textContent = (s.rat === 'all') ? '全部' : s.rat;
+  }
+  /* 1229f B15：图例过滤恢复 */
+  if (Array.isArray(s.siteGrp)) {
+    STATE.siteGroupFilter = new Set(s.siteGrp.filter(function (x) { return typeof x === 'string'; }));
+    if (typeof pruneSiteGroupFilter === 'function') pruneSiteGroupFilter();
+  }
+  if (Array.isArray(s.bandF)) {
+    STATE.bandFilter = new Set(s.bandF.filter(function (x) { return isFinite(x) && x >= 0 && x < 30; }).map(Number));
+    STATE.bandFilterMode = (STATE.bandFilter.size && ['rsrp', 'sinr', 'cov'].indexOf(s.bandMode) >= 0) ? s.bandMode : null;
+    if (!STATE.bandFilterMode) STATE.bandFilter.clear();
+  }
+  /* 1229f B15：选中层/统计层恢复 */
+  if (s.selC) {
+    var _selL = layers.filter(function (L) { return cacheIdOf(L) === s.selC; })[0];
+    if (_selL) selectLayer(_selL);
+  }
+  if (s.stC && typeof ST !== 'undefined') {
+    var _stIdx = layers.findIndex(function (L) { return cacheIdOf(L) === s.stC; });
+    if (_stIdx >= 0) { ST.layerId = _stIdx; if (typeof stSyncLayerCur === 'function') stSyncLayerCur(); }
+  }
   renderLayerList();
+  renderLegend();   /* 1229f B15：地市/过滤恢复后图例计数按新口径重算，不留全地市旧数 */
+  if (typeof scheduleLabels === 'function') scheduleLabels();
   syncCityDropdown();
   /* #14：面板开合状态存了就要恢复（saveViewState 写了 s.panel，这里一直没读，
      刷新后面板永远回到展开）；与 btnFold 的切换动作同口径（panel.hide + app.panelopen + 按钮态） */
@@ -2661,7 +2805,8 @@ function applyViewState(s) {
 /* 恢复地图中心与缩放 */
 function applyMapView(s) {
   if (!s) s = readViewState();
-  if (!s || !s.c || !isFinite(s.z) || !map) return;
+  /* 1229f B11：坏中心直接跳过，不在 setCenter 抛错中断后续恢复 */
+  if (!s || !Array.isArray(s.c) || s.c.length < 2 || !isFinite(s.c[0]) || !isFinite(s.c[1]) || !isFinite(s.z) || !map) return;
   var v = map.getView();
   v.setCenter(s.c);
   v.setZoom(Math.max(v.getMinZoom(), Math.min(v.getMaxZoom(), s.z)));
@@ -2680,6 +2825,8 @@ function restoreSessionState() {
   return withVsSuspend((function () {
     applyViewState(snap);
     applyMapView(snap);
+    renderLegend();   /* 1229f B15 */
+    if (typeof scheduleLabels === 'function') scheduleLabels();
     gcpAfterVisChange();   /* 1228a：恢复后按最终显隐推导联动——隐藏层的选区不激活高亮/聚焦，勾选层的选区恢复联动 */
     return Promise.resolve();
   })());
@@ -2696,6 +2843,7 @@ async function loadVectorFiles(fileList) {
   var files = [];
   for (var i = 0; i < fileList.length; i++) files.push(fileList[i]);
   if (!files.length) return;
+  _cacheCleared = false; _vsSkipUnload = false;   /* 1229f B9：显式导入后恢复缓存写入 */
   _vecLoading = true;
   var failNames = [], lastOk = null;
   try {
@@ -2756,7 +2904,12 @@ async function loadVectorFiles(fileList) {
           failNames.push(grp.baseName + '（无多边形）');
           continue;
         }
-        /* 同名图层替换：重复导入同一份边界 = 更新，而不是叠两层 */
+        /* 同名图层替换：重复导入同一份边界 = 更新，而不是叠两层。
+           1229f B14：替换前捕获旧层设置/选中/统计指向，新层套回，不再全丢 */
+        var _oldVec = layers.filter(function (x) { return x.name === grp.baseName; });
+        var _oldVecUi = _oldVec.length ? layerUi(_oldVec[_oldVec.length - 1]) : null;
+        var _wasSelV = _oldVec.indexOf(selected) >= 0;
+        var _wasStatsV = (typeof ST !== 'undefined' && ST.layerId >= 0 && _oldVec.indexOf(layers[ST.layerId]) >= 0);
         for (var d = layers.length - 1; d >= 0; d--) {
           if (layers[d].name === grp.baseName) removeLayer(layers[d]);
         }
@@ -2815,7 +2968,13 @@ async function loadVectorFiles(fileList) {
           bbox: (minX <= maxX) ? [minX, minY, maxX, maxY] : null
         };
         layers.push(L);
-        selectLayer(L);
+        if (_oldVecUi) applyLayerUi(L, _oldVecUi);   /* 1229f B14 */
+        if (_wasStatsV && typeof ST !== 'undefined') {
+          ST.layerId = layers.indexOf(L);
+          if (typeof stSyncLayerCur === 'function') stSyncLayerCur();
+        }
+        if (_wasSelV || !_oldVec.length || !selected) selectLayer(L);
+        else renderLayerList();
         lastOk = L;
       } catch (e) {
         failNames.push(grp.baseName + '（' + (e && e.message ? e.message : '解析失败') + '）');
@@ -3119,8 +3278,9 @@ async function initSourceRestore() {
   try {
     var _snap = readViewState();
     if (_snap) {
-      if (_snap.mode) STATE.gridColorMode = _snap.mode;
-      if (_snap.city) STATE.cityFilter = _snap.city;
+      /* 1229f B11：预恢复同样校验 mode/city */
+      if (_snap.mode && ['rsrp', 'sinr', 'cov'].indexOf(_snap.mode) >= 0) STATE.gridColorMode = _snap.mode;
+      if (_snap.city) STATE.cityFilter = (_snap.city === '*' || (typeof CITY_NAMES !== 'undefined' && CITY_NAMES[_snap.city])) ? _snap.city : '*';
       applyMapView(_snap);
     }
   } catch (_e) {}
@@ -3169,10 +3329,14 @@ async function initSourceRestore() {
               await withVsSuspend(restoreSources().then(function () { restoreSessionState(); }));
               /* 挂起期间 loadFiles 的缓存写入被跳过，这里补写，否则每次打开都要重走源恢复 */
               refreshSessionCache();
+            } else {
+              /* 1229f B12：未授权时按存档恢复界面，不用默认状态覆盖旧 viewstate */
+              restoreSessionState();
             }
-          } catch (e2) { }
+          } catch (e2) { restoreSessionState(); }
+        } else {
+          restoreSessionState();   /* 1229f B12 */
         }
-        saveViewState(true);
       } else {
         /* #14：无缓存也无数据源时仍要恢复视图状态（面板开合/底图/地市等），
            否则 applyViewState 永不执行、保存的 panel=false 会被随后一次保存写回 true，
@@ -3180,10 +3344,11 @@ async function initSourceRestore() {
         restoreSessionState();
       }
     } else {
-      /* 读取/恢复失败：明示原因，不要无声失败 */
+      /* 读取/恢复失败：明示原因，不要无声失败。
+         1229f B12：失败时按存档恢复界面（无层保存有合并保护），不覆盖旧 viewstate */
       showErr('自动恢复上次数据失败：' + msg + '。可重新导入数据，导入会重建缓存。');
       updateRestoreBar();
-      saveViewState(true);
+      restoreSessionState();
     }
   }
 }
@@ -3447,6 +3612,20 @@ function currentSel() {
   if (STATE.selBox) return { type: 'rect', b: STATE.selBox.slice() };
   return null;
 }
+/* 1229f C9：绘制用选区——矩形/圆形拖拽中也算选区，栅格实时压暗到拖拽范围；
+   统计/导出仍只认 currentSel()（松开确认后才算），拖拽中间态不污染统计 */
+function currentSelDraw() {
+  if (STATE.selCircleDrag && STATE.selCircleDrag.r > 0) {
+    return { type: 'circle', c: STATE.selCircleDrag.c, r: STATE.selCircleDrag.r };
+  }
+  if (STATE.selDrag) {
+    var _db = STATE.selDrag;
+    var _nb = [Math.min(_db[0], _db[2]), Math.min(_db[1], _db[3]),
+               Math.max(_db[0], _db[2]), Math.max(_db[1], _db[3])];
+    if (_nb[2] > _nb[0] && _nb[3] > _nb[1]) return { type: 'rect', b: _nb };
+  }
+  return currentSel();
+}
 /* 统计用的完整选区（场景用多边形） */
 function currentSelFull() {
   if (STATE.sceneSel && STATE.polyDone && STATE.polyPts.length >= 3) {
@@ -3672,9 +3851,14 @@ function selWgsKey(sel) {
   }
   if (sel.type === 'poly' && sel.pts) {
     var parts = ['p'];
-    for (var i = 0; i < sel.pts.length; i++) {
-      var p = mercToWgs(sel.pts[i][0], sel.pts[i][1]);
-      parts.push(r6(p[0]) + ',' + r6(p[1]));
+    /* 1229f C6：多环场景指纹纳入全部环，只算第一环会让面积缓存串到别的部件组合 */
+    var _ringsK = (sel.rings && sel.rings.length) ? sel.rings : [sel.pts];
+    for (var _rk = 0; _rk < _ringsK.length; _rk++) {
+      parts.push('ring' + _rk);
+      for (var i = 0; i < _ringsK[_rk].length; i++) {
+        var p = mercToWgs(_ringsK[_rk][i][0], _ringsK[_rk][i][1]);
+        parts.push(r6(p[0]) + ',' + r6(p[1]));
+      }
     }
     return parts.join('|');
   }
@@ -3788,9 +3972,21 @@ function applySelection() {
         groundDist(mercToWgs(_midX, sel.b[1]), mercToWgs(_midX, sel.b[3]))
       ];
     } else if (sel.type === 'poly' && sel.pts) {
-      var _ll = sel.pts.map(function (p) { return mercToWgs(p[0], p[1]); });
-      _area.polyAreaM2 = polyArea(_ll);
-      _area.polyPerimM = polyPerim(_ll);
+      if (sel.rings && sel.rings.length > 1) {
+        /* 1229f C6：多部件/带洞场景面积周长顶点数按全部环算（洞扣减与导出 stPolyAreaKm2 同口径） */
+        _area.polyAreaM2 = stPolyAreaKm2(sel.rings) * 1e6;
+        _area.polyPerimM = 0;
+        _area.polyVerts = 0;
+        sel.rings.forEach(function (ring) {
+          _area.polyVerts += ring.length;
+          _area.polyPerimM += polyPerim(ring.map(function (p) { return mercToWgs(p[0], p[1]); }));
+        });
+      } else {
+        var _ll = sel.pts.map(function (p) { return mercToWgs(p[0], p[1]); });
+        _area.polyAreaM2 = polyArea(_ll);
+        _area.polyPerimM = polyPerim(_ll);
+        _area.polyVerts = sel.pts.length;
+      }
     }
     STATE._selArea = { key: selKey, val: _area };
   }
@@ -3812,7 +4008,8 @@ function applySelection() {
     circle: sel.type === 'circle' ? { c: sel.c.slice(), r: sel.r } : null,
     rectWH: _area.rectWH || null,   /* #26：缓存的矩形宽/高（地面米），面板复用不重算 */
     polyAreaM2: (_area.polyAreaM2 != null ? _area.polyAreaM2 : null),
-    polyPerimM: (_area.polyPerimM != null ? _area.polyPerimM : null)
+    polyPerimM: (_area.polyPerimM != null ? _area.polyPerimM : null),
+    polyVerts: (_area.polyVerts != null ? _area.polyVerts : null)   /* 1229f C6 */
   };
   updateToolPanel();
   scheduleDraw();
@@ -3908,7 +4105,7 @@ function statTableHtml() {
   }
   var h = '<table>';  if (s.kind === 'poly' && s.poly) {
     var ll = s.poly.map(function (p) { return mercToWgs(p[0], p[1]); });
-    h += '<tr><td class="k">顶点数</td><td class="num">' + ll.length + '</td></tr>';
+    h += '<tr><td class="k">顶点数</td><td class="num">' + (s.polyVerts != null ? s.polyVerts : ll.length) + '</td></tr>';   /* 1229f C6 */
     /* #26：周长/面积用缓存值（切底图后复用、不重算） */
     var _per = (s.polyPerimM != null) ? s.polyPerimM : polyPerim(ll);
     var _ar = (s.polyAreaM2 != null) ? s.polyAreaM2 : polyArea(ll);
@@ -4084,6 +4281,7 @@ function updateToolPanel() {
   if (!html) { p.classList.remove('show'); return; }
   var wasHidden = !p.classList.contains('show');
   var _tpT = document.getElementById('tpTitle');
+  _tpT.title = title;   /* 1229f A2：长场景名悬停看全名 */
   if (STATE.sceneName && STATE.sceneSel && STATE.selStats) {
     _tpT.innerHTML = esc(title) + '<div style="font-size:11px;font-weight:400;color:var(--fg3);margin-top:2px">选区统计</div>';
   } else {
@@ -4875,6 +5073,7 @@ async function loadFiles(fileList) {
    原来是"解析→建层→分桶→建 GL"一文件一循环，大栅格建 GL 时主线程被慢速帧占满，
    后面工参文件的建层要等几十秒（rAF/yieldFrame 槽位被占） */
 async function loadFilesBatch(fileList) {
+  _cacheCleared = false; _vsSkipUnload = false;   /* 1229f B9：显式导入后恢复缓存写入 */
   rflog('loadFiles begin n=' + (fileList && fileList.length));
   /* 统一导入分发：数据与边界可混选，自动识别——
      tab/shp/kml/mif 等边界格式直接转边界解析；geojson/json 按内容（多边形→边界，点→数据） */
@@ -4898,10 +5097,15 @@ async function loadFilesBatch(fileList) {
   /* ---- 第一阶段：解析 + 建层 + 投影 + 分桶 ---- */
   for (var i = 0; i < files.length; i++) {
     var f = files[i];
-    /* 同名图层替换：自动恢复后再导入同一文件 = 更新而非叠加（防列表/数据翻倍） */
-    for (var d = layers.length - 1; d >= 0; d--) {
-      if (layers[d].name === f.name) removeLayer(layers[d]);
-    }
+    /* 同名图层替换：自动恢复后再导入同一文件 = 更新而非叠加（防列表/数据翻倍）。
+       1229f B14：先捕获旧层设置/选中/统计指向，解析成功建新层后再删旧套回——
+       解析失败旧层还在，数据不丢；设置也不再全丢 */
+    var _oldSame = layers.filter(function (x) { return x.name === f.name; });
+    var _oldUi = _oldSame.length ? layerUi(_oldSame[_oldSame.length - 1]) : null;
+    var _oldSnap = (STATE._ratVisSnap && _oldSame.length && STATE._ratVisSnap.has(_oldSame[_oldSame.length - 1]))
+      ? STATE._ratVisSnap.get(_oldSame[_oldSame.length - 1]) : undefined;
+    var _wasSel = _oldSame.indexOf(selected) >= 0;
+    var _wasStats = (typeof ST !== 'undefined' && ST.layerId >= 0 && _oldSame.indexOf(layers[ST.layerId]) >= 0);
     busy('正在解析：' + f.name + '（' + (f.size / 1048576).toFixed(1) + ' MB）');
     try {
       var ds;
@@ -4925,7 +5129,18 @@ async function loadFilesBatch(fileList) {
       await yieldFrame();
       var kind = classifyLayer(f.name, ds.columns);
       var L = makeLayer(ds, kind);
+      for (var _rd = 0; _rd < _oldSame.length; _rd++) removeLayer(_oldSame[_rd]);   /* 1229f B14 */
       layers.push(L);
+      if (_oldUi) applyLayerUi(L, _oldUi);
+      else if ((STATE.rat === '4G' || STATE.rat === '5G') && L.rat && L.rat !== STATE.rat) {
+        L.visible = false;   /* 1229f B6：制式筛选下新导入的异制式层默认不勾选 */
+      }
+      if (STATE._ratVisSnap) STATE._ratVisSnap.set(L, (_oldSnap !== undefined) ? _oldSnap : true);   /* 1229f B6 */
+      if (_wasStats && typeof ST !== 'undefined') {
+        ST.layerId = layers.indexOf(L);
+        if (typeof stSyncLayerCur === 'function') stSyncLayerCur();
+      }
+      if (_wasSel) selectLayer(L);
       /* #9：建层失败要 toast 说清原因（只有采样数列、缺经纬度列等），别只在列表里留一行灰字 */
       if (!L.ok) showErr(f.name + '：' + (L.error || '无法建图层'));
       if (L.ok) {
@@ -5143,7 +5358,9 @@ function bindUI() {
     /* #29：先立标志——关页保存跳过本页，清缓存才算数（见 _vsSkipUnload）；
        同时取消待写的图层缓存防抖，免得 beforeunload 刷新又把图层写回 IDB */
     _vsSkipUnload = true;
+    _cacheCleared = true;   /* 1229f B9：本会话后续删层/改名/拖图都不再把缓存与 viewstate 写回 */
     if (_rscTimer) { clearTimeout(_rscTimer); _rscTimer = null; }
+    if (_uiTimer) { clearTimeout(_uiTimer); _uiTimer = null; }   /* 1229f B9 */
     idbDelCache().then(function () {
       cacheInfo = null;
       /* #29：清缓存要回到初始干净状态——IDB 数据缓存清掉的同时清 localStorage viewstate，
@@ -5276,7 +5493,7 @@ function bindUI() {
     var _ratF = (typeof STATE !== 'undefined' && STATE.rat) ? STATE.rat : 'all';
     for (var li = 0; li < layers.length; li++) {
       var L = layers[li];
-      if (!L.ok || L.kind !== 'site' || !L.visible || !L._nameMap) continue;
+      if (!L.ok || L.kind !== 'site' || !L.visible || !L._nameMap || !L.mx || !L.my) continue;   /* 1229f C4 */
       if (_ratF === '4G' && L.rat !== '4G') continue;
       if (_ratF === '5G' && L.rat !== '5G') continue;
       var _idx = L._nameMap[kwLow];
@@ -5306,7 +5523,7 @@ function bindUI() {
     }
     if (exact.length === 1) {
       var r0 = exact[0];
-      var x0 = r0.L.mx[r0.i], y0 = r0.L.my[r0.i];
+      var x0 = (r0.L.mx && r0.L.my) ? r0.L.mx[r0.i] : NaN, y0 = (r0.L.mx && r0.L.my) ? r0.L.my[r0.i] : NaN;   /* 1229f C4 */
       if (isFinite(x0) && isFinite(y0)) {
         STATE.hlCell = { L: r0.L, i: r0.i };
         try {
@@ -5422,6 +5639,14 @@ function bindUI() {
     if (!_vsSkipUnload) saveViewState(true);   /* #29：清缓存后跳过关页保存，否则复活已清的视图设置 */
     /* 刷新待写入的防抖缓存 */
     if (_rscTimer) { clearTimeout(_rscTimer); _rscTimer = null; refreshSessionCacheNow(); }
+    /* 1229f B10：属性/选小区改动在 600ms 防抖内关页也要 flush（卸载期异步写不保证落盘，
+       visibilitychange 切后台时提前 flush 是主防线，这里兜底） */
+    if (_uiTimer) { clearTimeout(_uiTimer); _uiTimer = null; updateCacheUi(); }
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'hidden' && _uiTimer) {
+      clearTimeout(_uiTimer); _uiTimer = null; updateCacheUi();   /* 1229f B10 */
+    }
   });
 
   /* 图例：拖动 / 缩放 / 折叠 / 重置 */
@@ -5511,7 +5736,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1229e';
+    var workerUrl = 'worker.js?v=1229f';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
@@ -5557,7 +5782,19 @@ function workerCall(type, payload, transfer) {
 /* 底图坐标系变了（高德 GCJ-02 ↔ 天地图 CGCS2000）：所有已加载图层的投影都要重算。
    新导入的数据不用管——projectLayer 每次都读 STATE.crsMode，天然跟随。
    这里的重算是为了已经在图上的图层，栅格百万行会明显停顿，给居中进度条。 */
+var _reprojBusy = false, _reprojAgain = false;
 async function reprojectAll() {
+  /* 1229f C11：重入合并——上一轮没跑完又切底图，只记待重跑，跑完按最新坐标系再来一轮，
+     不让两轮投影交错把旧帧坐标装回去 */
+  if (_reprojBusy) { _reprojAgain = true; return; }
+  _reprojBusy = true;
+  try { await doReprojectAll(); }
+  finally {
+    _reprojBusy = false;
+    if (_reprojAgain) { _reprojAgain = false; reprojectAll(); }
+  }
+}
+async function doReprojectAll() {
   /* 1106o：图钉也要跟着重算。setPin 存的 mx/my 是按旧底图换算的，
      只重投影图层不管图钉，切底图后图钉会留在旧坐标系里偏两三百米，
      必须重搜一次才纠回来。lon/lat 存的是 WGS84，直接重调 setPin 即可。 */
@@ -5573,7 +5810,11 @@ async function reprojectAll() {
     }
   }
   var todo = layers.filter(function (L) { return L.ok && L.kind !== 'vector'; });
-  if (!todo.length) { scheduleDraw(); scheduleLabels(); return; }
+  if (!todo.length) {
+    scheduleDraw(); scheduleLabels();
+    if (currentSel()) { try { applySelection(); } catch (e) { } }   /* 1229f C11：只有边界层时选区统计也要按新帧刷新 */
+    return;
+  }
   busy('正在按底图坐标系校正数据…');
   busyPct(0, '共 ' + todo.length + ' 个图层');
   for (var i = 0; i < todo.length; i++) {
@@ -5757,7 +5998,7 @@ function stPolyAreaKm2(rings) {
     var prev = null, a2 = 0;
     for (var i = 0; i <= ring.length; i++) {
       var p = ring[i % ring.length];
-      var ll = mercToLonLat(p[0], p[1]);
+      var ll = mercToWgs(p[0], p[1]);   /* 1229f C7：高德帧环先反解 GCJ，导出面积不随底图漂移 */
       if (prev) {
         var dLon = (ll[0] - prev[0]) * Math.PI / 180;
         a2 += dLon * (Math.sin(prev[1] * Math.PI / 180) + Math.sin(ll[1] * Math.PI / 180)) / 2;
@@ -5822,9 +6063,10 @@ function initStatsPanel() {
       var html = '', MAX = 30;
       for (var i = 0; i < Math.min(hits.length, MAX); i++) {
         var pg = L.polygons[hits[i]];
-        html += '<div class="st-item" data-i="' + hits[i] + '"><span class="st-city">'
+        var _snm = getSceneName(pg.props || {}, L) || ('场景 ' + (hits[i] + 1));
+        html += '<div class="st-item" data-i="' + hits[i] + '" title="' + esc(_snm) + '"><span class="st-city">'
           + esc(stCityName(pg.props || {})) + '</span>'
-          + esc(getSceneName(pg.props || {}, L) || ('场景 ' + (hits[i] + 1))) + '</div>';
+          + esc(_snm) + '</div>';
       }
       if (hits.length > MAX) html += '<div class="st-empty">共 ' + hits.length + ' 个匹配，仅显示前 ' + MAX + ' 个</div>';
       list.innerHTML = html;
@@ -5855,6 +6097,13 @@ function initStatsPanel() {
       if (!_L.ok || !_L.visible) continue;
       if (_L.kind === 'site') hasS = true;
       if (_L.kind === 'grid') hasG = true;
+    }
+    /* 1229f D2：勾了栅格但无可用边界时不再劫持导出——有框选就导框选小区，
+       没框选明示两条出路，不再只报「未选择边界图层」 */
+    if (hasG && !hasB) {
+      if (currentSel()) { exportSelection(); return; }
+      showErr('勾选了栅格图层但没有可用的边界图层：勾选一个边界图层可导出场景统计，或在地图上框选后导出框选内小区');
+      return;
     }
     if ((hasB && hasS) || hasG) { exportByChecked(hasB && hasS, hasG); return; }
     if (STATE.sceneSel && ST.selScene >= 0) { stExport(false); return; }
@@ -6018,7 +6267,7 @@ function gcpRenderLayers() {
   idxs.forEach(function (li) {
     var L = layers[li];
     h += '<button type="button" class="gcp-layer' + (li === _gcp.layerIdx ? ' on' : '') + '" data-li="' + li + '">'
-      + '<span class="gcp-lnm">' + esc(L.name || '') + '</span>'
+      + '<span class="gcp-lnm" title="' + esc(L.name || '') + '">' + esc(L.name || '') + '</span>'
       + '<span class="gcp-lct">' + (L.ds ? L.ds.n.toLocaleString('en-US') : 0) + ' 行' + (L.cellSel ? ' · 已筛小区' : '') + '</span></button>';
   });
   box.innerHTML = h;
@@ -6088,7 +6337,7 @@ function gcpRenderSug() {
   }
   var h = '';
   hits.forEach(function (v) {
-    h += '<div class="st-item gcp-sug-it">' + esc(v) + '</div>';
+    h += '<div class="st-item gcp-sug-it" title="' + esc(v) + '">' + esc(v) + '</div>';
   });
   if (total > hits.length) h += '<div class="st-empty">共 ' + total + ' 个匹配，仅显示前 ' + hits.length + ' 个</div>';
   box.innerHTML = h;
@@ -6379,9 +6628,23 @@ function gcpAfterVisChange() {
 }
 
 function stEnsureLayer() {
-  if (ST.layerId >= 0 && layers[ST.layerId] && layers[ST.layerId].kind === 'vector') return true;
   var idxs = stVectorLayerIdxs();
   if (!idxs.length) return false;
+  if (ST.layerId >= 0 && layers[ST.layerId] && layers[ST.layerId].kind === 'vector') {
+    /* 1229f D3：当前统计层未勾选、但另有勾选的边界层时切到勾选的那层，
+       不再误报「未选择边界图层」；全都未勾时保持原指向（报错口径不变） */
+    if (!layers[ST.layerId].visible) {
+      for (var vi = 0; vi < idxs.length; vi++) {
+        if (layers[idxs[vi]].visible) {
+          ST.layerId = idxs[vi];
+          ST.gen = (ST.gen || 0) + 1;
+          stSyncLayerCur();
+          break;
+        }
+      }
+    }
+    return true;
+  }
   ST.layerId = idxs[0];
   stSyncLayerCur();
   return true;
@@ -6415,6 +6678,23 @@ function stGridScopeNames() {
   }
   return out;
 }
+/* 1229f D4：栅格勾了却进不了统计时区分原因，不再一律误报「未勾选栅格」 */
+function stGridEmptyReason() {
+  var ratWant = stRatWant();
+  var checked = [], ratBad = [], notReady = [];
+  for (var i = 0; i < layers.length; i++) {
+    var g = layers[i];
+    if (g.kind !== 'grid' || !g.visible) continue;
+    checked.push(g);
+    if ((ratWant === '4G' || ratWant === '5G') && g.rat !== ratWant) ratBad.push(g);
+    else if (!g.ok || !g.ds || !g.mx || !g.my) notReady.push(g);
+  }
+  if (!checked.length) return '未勾选栅格图层';
+  var parts = [];
+  if (ratBad.length) parts.push('勾选的栅格与当前制式（' + ratWant + '）不匹配：' + ratBad.map(function (g) { return shortName(g.name); }).join('、'));
+  if (notReady.length) parts.push('栅格尚未就绪（数据/坐标未加载完）：' + notReady.map(function (g) { return shortName(g.name); }).join('、'));
+  return parts.length ? parts.join('；') : '勾选的栅格暂不可用';
+}
 
 function stRefreshLayers() {
   var pop = document.getElementById('stLayerPop');
@@ -6425,7 +6705,7 @@ function stRefreshLayers() {
   var _scope = stGridScopeNames();
   pop.innerHTML += '<div class="st-scope">' + (_scope.length
     ? '将统计栅格：' + _scope.join('、')
-    : '未勾选栅格图层（只导出场景信息）') + '</div>';
+    : esc(stGridEmptyReason()) + '（只导出场景信息）') + '</div>';   /* 1229f D4 */
   if (!idxs.length) {
     pop.innerHTML += '<div class="st-empty" style="padding:8px 10px">未加载边界图层</div>';
     ST.layerId = -1;
@@ -6498,9 +6778,10 @@ function stDoQuery() {
   var html = '', MAX = 30;
   for (var i = 0; i < Math.min(hits.length, MAX); i++) {
     var pg = L.polygons[hits[i]];
-    html += '<div class="st-item" data-i="' + hits[i] + '"><span class="st-city">'
+    var _snm2 = getSceneName(pg.props || {}, L) || ('场景 ' + (hits[i] + 1));
+    html += '<div class="st-item" data-i="' + hits[i] + '" title="' + esc(_snm2) + '"><span class="st-city">'
       + esc(stCityName(pg.props || {})) + '</span>'
-      + esc(getSceneName(pg.props || {}, L) || ('场景 ' + (hits[i] + 1))) + '</div>';
+      + esc(_snm2) + '</div>';
   }
   if (hits.length > MAX) html += '<div class="st-empty">共 ' + hits.length + ' 个匹配，仅显示前 ' + MAX + ' 个，请输入更完整的名称</div>';
   list.innerHTML = html;
@@ -6518,6 +6799,10 @@ function stSelectScene(si) {
   var L = layers[ST.layerId];
   if (!L || !L.polygons || !L.polygons[si]) return;
   var pg = L.polygons[si];
+  /* 1229f B16：旧列表残留点击复核——已不在当前地市/被筛选掉的场景不选中 */
+  if (pg._pass === false) return;
+  var _vcSt = (typeof vecCitySelOf === 'function') ? vecCitySelOf(L) : null;
+  if (_vcSt && _vcSt.on && !_vcSt.match(pg.props || {})) return;
   vRingsOf(pg);
   ST.selScene = si;
   STATE.hlPoly = { L: L, pg: pg };
@@ -6584,7 +6869,7 @@ function stRatWant() {
 function stSheetName(g) {
   var nm = String(g.name || '');
   var m = /(移动|电信|联通|广电)/.exec(nm);
-  if (m) return m[1] + (g.rat === '5G' ? '5G' : '4G');
+  if (m) return m[1] + (g.rat === '5G' ? '5G' : (g.rat === '4G' ? '4G' : '未识别'));   /* 1229f D9 */
   return nm.replace(/\.(csv|txt|tsv|xlsx|xls)$/i, '') || (g.rat || '栅格');
 }
 
@@ -6633,7 +6918,7 @@ function stCompute(sceneIdxs, done) {
         Math.round(stPolyAreaKm2(sc.rings) * 150000) / 100   /* 面积(亩)：球面 km²×1500，2 位小数 */
       ];
     });
-    done({ info: infoRows }, null);
+    done({ info: infoRows, infoReason: stGridEmptyReason() }, null);   /* 1229f D4 */
     return;
   }
 
@@ -6769,7 +7054,7 @@ function stCompute(sceneIdxs, done) {
       return rows;
     }
     var out = { sheets: grids.map(function (g, gi3) {
-      return { name: stSheetName(g), rat: (g.rat === '5G' ? '5G' : '4G'), useW: work[gi3].useW, rows: rowsFor(gi3) };
+      return { name: stSheetName(g), rat: (g.rat === '5G' ? '5G' : (g.rat === '4G' ? '4G' : '未识别')), useW: work[gi3].useW, rows: rowsFor(gi3) };   /* 1229f D9：未识别按 -110 门限算、sheet 明示 */
     }) };
     /* 第一个栅格图层的逐场景结果，供「标到地图上」用（多图层时以首个为准，避免叠加） */
     if (grids.length) {
@@ -6809,7 +7094,7 @@ function showStatRanking(L, stat, note) {
     var pg = L.polygons[s.idx];
     var nm = getSceneName((pg && pg.props) || {}, L) || ('场景 ' + (s.idx + 1));
     var cls = s.cov >= 95 ? 'g' : (s.cov >= 90 ? 'y' : (s.cov >= 80 ? 'o' : 'r'));
-    html += '<button type="button" class="st-rank" data-idx="' + s.idx + '" title="点击定位到该场景">' +
+    html += '<button type="button" class="st-rank" data-idx="' + s.idx + '" title="' + esc(nm) + '（点击定位到该场景）">' +
       '<span class="rk">' + (i + 1) + '</span>' +
       '<span class="rn">' + esc(nm) + '</span>' +
       '<span class="rc ' + cls + '">' + s.cov.toFixed(2) + '%</span></button>';
@@ -6867,13 +7152,13 @@ function stExport(all, opts) {
     }
     var _site = (opts && opts.site) || null;   /* 1107f：合并导出时的小区清单（无则为 null，走原来路径） */
     var _siteEmpty = !!(opts && opts.siteEmpty);   /* 1107f：边界内没有小区时统计照常出，只在状态里注明 */
-    var _siteNote = _site ? '；边界内小区 ' + _site.totalRows + ' 条同工作簿' : (_siteEmpty ? '；边界内没有小区' : '');
+    var _siteNote = _site ? '；边界内小区 ' + _site.totalRows + ' 条同工作簿' : (_siteEmpty ? '；边界内没有小区' : '');   /* 1229f D5：CSV 分文件时下方改写此注 */
     if (res.info) {
       /* 未勾选栅格：只导出场景自身信息 */
       var IH = ['序号', '地市名', '区域场景名称', '范围', '面积(亩)'];
-      var baseI = (L.name || '场景统计').replace(/[\\/:*?"<>|]/g, '_');
+      var baseI = safeFilePart(L.name || '场景统计', '场景统计');   /* 1229f D8 */
       /* #22：单场景导出也带 _地市 后缀（原来只在导出全部时加） */
-      if (cityFilter && cityFilter !== '*') baseI += '_' + (CITY_NAMES[cityFilter] || cityFilter);
+      if (cityFilter && cityFilter !== '*') baseI += '_' + safeFilePart(CITY_NAMES[cityFilter] || cityFilter, '地市');
       try {
         if (res.info.length <= 1000000 && typeof XLSX !== 'undefined') {
           var wbI = XLSX.utils.book_new();
@@ -6884,7 +7169,9 @@ function stExport(all, opts) {
           if (_site) { var _wbS = XLSX.utils.book_new(); appendSiteSheets(_wbS, _site); XLSX.writeFile(_wbS, _site.fileName); }
           stDownloadCsv(stampDate() + '_' + baseI + '_场景信息.csv', IH, res.info);
         }
-        stShowStatus('已导出 ' + res.info.length + ' 个场景（仅场景信息，未勾选栅格图层）' + (_site ? '；边界内小区 ' + _site.totalRows + ' 条同工作簿' : (_siteEmpty ? '；边界内没有小区' : '')));
+        var _infoCsv = !(res.info.length <= 1000000 && typeof XLSX !== 'undefined');
+        stShowStatus('已导出 ' + res.info.length + ' 个场景（仅场景信息，' + esc(res.infoReason || '未勾选栅格图层') + '）' +
+          (_site ? (_infoCsv ? '；边界内小区 ' + _site.totalRows + ' 条另存 xlsx、场景信息为 CSV，共 2 个文件，请允许本站多文件下载' : '；边界内小区 ' + _site.totalRows + ' 条同工作簿') : (_siteEmpty ? '；边界内没有小区' : '')));   /* 1229f D4/D5 */
         setTimeout(function () { var l2 = document.getElementById('stList'); if (l2) l2.style.display = 'none'; }, 2500);
       } catch (eI) { showErr('导出失败：' + eI.message); stInfoMsg(); }
       return;
@@ -6915,10 +7202,10 @@ function stExport(all, opts) {
     sheets.forEach(function (sh) {
       for (var _ri = 0; _ri < sh.rows.length; _ri++) total += (+sh.rows[_ri][5] || 0);
     });
-    var base = (L.name || '场景统计').replace(/[\\/:*?"<>|]/g, '_');
+    var base = safeFilePart(L.name || '场景统计', '场景统计');   /* 1229f D8 */
     /* #22：单场景导出也带 _地市 后缀（原来只在导出全部时加） */
-    if (cityFilter && cityFilter !== '*') base += '_' + (CITY_NAMES[cityFilter] || cityFilter);
-    if (sheets.length === 1) base += '_' + sheets[0].name;
+    if (cityFilter && cityFilter !== '*') base += '_' + safeFilePart(CITY_NAMES[cityFilter] || cityFilter, '地市');
+    if (sheets.length === 1) base += '_' + safeFilePart(sheets[0].name, '栅格');
     /* sheet 名合法化 + 去重（Excel 上限 31 字符，禁 []:*?/\） */
     var usedNm = {};
     if (_site) {   /* 1107f：统计 sheet 名不得撞小区 sheet 名（4G/5G…），先把小区 sheet 名占位 */
@@ -6926,11 +7213,22 @@ function stExport(all, opts) {
     }
     sheets.forEach(function (sh) {
       var nm = String(sh.name || '栅格').replace(/[\[\]\:\*\?\/\\]/g, '_').slice(0, 31) || '栅格';
-      if (usedNm[nm]) { var kk = 2; while (usedNm[nm + '_' + kk]) kk++; nm = nm + '_' + kk; }
+      if (usedNm[nm]) {   /* 1229f D7：去重后缀不突破 31 字符上限 */
+        var kk = 2, cand;
+        do { var suf = '_' + kk; cand = nm.slice(0, 31 - suf.length) + suf; kk++; } while (usedNm[cand]);
+        nm = cand;
+      }
       usedNm[nm] = 1; sh._sheet = nm;
     });
+    /* 1229f D6：转 CSV 判据同时看 sheet 行数（场景数），超 Excel 行限不走 xlsx；
+       D5：CSV 分文件时状态文案改写并提示多文件下载 */
+    var _rowsOver = sheets.some(function (sh) { return sh.rows.length > XLSX_MAX_ROWS - 1; });
+    var _toCsv = !(total <= 1000000 && !_rowsOver && typeof XLSX !== 'undefined');
+    if (_toCsv && _site) _siteNote = '；边界内小区 ' + _site.totalRows + ' 条另存 xlsx、统计按 sheet 分 CSV 共 ' + (sheets.length + 1) + ' 个文件，请允许本站多文件下载';
+    else if (_toCsv) _siteNote += '；统计按 sheet 分 CSV 共 ' + sheets.length + ' 个文件，请允许本站多文件下载';
+    if (sheets.some(function (sh) { return sh.rat === '未识别'; })) _siteNote += '；含未识别制式栅格，覆盖率按 -110dBm 门限计';
     try {
-      if (total <= 1000000 && typeof XLSX !== 'undefined') {
+      if (!_toCsv) {
         var wb = XLSX.utils.book_new();
         if (_site) appendSiteSheets(wb, _site);   /* 1107f：小区清单在前，统计 sheet 在后 */
         sheets.forEach(function (sh) {
@@ -6973,9 +7271,11 @@ function stampDate() {
 }
 
 function stDownloadCsv(name, header, rows) {
+  name = String(name || '导出.csv').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_');   /* 1229f D8 */
+  if (name.length > 180) name = name.slice(0, 176) + '.csv';
   function cell(v) {
     v = v == null ? '' : String(v);
-    return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+    return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;   /* 1229f D10：单独 \r 也要引号 */
   }
   var lines = [header.map(cell).join(',')];
   for (var i = 0; i < rows.length; i++) lines.push(rows[i].map(cell).join(','));
