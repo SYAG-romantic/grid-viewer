@@ -1688,6 +1688,7 @@ var STATE = {
   bandStyle: false,          /* 按频段样式（颜色/半径/波束角查 BAND_STYLE 表） */
   gridColorMode: 'rsrp',   /* 栅格着色：rsrp | sinr | cov（字段缺失的图层自动回退 rsrp） */
   bandFilter: new Set(),   /* 栅格图例点选过滤：空=不过滤，否则只画集合内的档（其余完全隐藏，1229a），可多选 */
+  bandFilterMode: null,    /* 1229b B3：档位过滤所属指标模式（rsrp/sinr/cov），档位号跨模式含义不同，只过滤同模式层 */
   siteGroupFilter: new Set(), /* 工参图例点选过滤：空=全部，否则只画集合内的 group（频段名/rat/indoor），可多选 */
   statLabel: false,        /* 把场景统计结果（覆盖率）直接标在地图上 */
   cityFilter: '*',         /* 顶部城市按钮：'*'=全疆，或 CityID 字符串 */
