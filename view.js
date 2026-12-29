@@ -810,13 +810,18 @@ function drawAll() {
 
   var glUsed = false;
   var siteGlUsed = false;
+  /* 1229a：多边形选区判定掩膜每帧只建一次，多栅格层共用（此前每层 drawGrid
+     各建一遍，手绘顶点多时重复扫描线填充，是多层同开时变慢/像没画的原因之一） */
+  var _frameSel = (typeof currentSel === 'function') ? currentSel() : null;
+  var _frameSelTest = (_frameSel && _frameSel.type === 'poly' && typeof makeSelTest === 'function')
+    ? makeSelTest(_frameSel) : null;
   for (var i = 0; i < layers.length; i++) {
     var L = layers[i];
     if (!L.visible || !L.ok) continue;
     if (L.kind === 'grid') {
       /* WebGL 优先（千万级也不卡），不可用时回退 Canvas */
       if (glDrawGrid(L, t, w, h, box, dpr, !glUsed)) glUsed = true;
-      else drawGrid(ctx, L, t, w, h, box);
+      else drawGrid(ctx, L, t, w, h, box, _frameSel, _frameSelTest);
     }
     else if (L.kind === 'site') {
       /* 1106g 图层不透明度：Canvas 路径靠 ctx.globalAlpha 乘，WebGL 路径靠着色器 uniform 乘 */
@@ -1039,16 +1044,18 @@ function paintCells(c, L, t, w, h, box, cw, ch, selTest, inside) {
   var b0 = box[0], b1 = box[1], b2 = box[2], b3 = box[3];
   var hw = cw * 0.5, hh = ch * 0.5;
   var bandsFill = gridFill(L);
-  /* 图例点选过滤：非目标档降到 10% 不透明度（WebGL 路径在着色器里同样处理，可多选） */
+  /* 1229a 图例点选过滤：非所选档完全不画（此前降到 10% 不透明度，其余颜色变浅发绿；
+     与工参分组「仅显示所选」同口径，可多选） */
   var _bfSet = STATE.bandFilter;
   var _bfOn = !!(_bfSet && _bfSet.size);
   var _a0 = c.globalAlpha;
   for (var b = 0; b < L.bandCount; b++) {
+    if (_bfOn && !_bfSet.has(b)) continue;
     var idx = L.buckets[b];
     if (!idx.length) continue;
-    if (_bfOn) c.globalAlpha = _bfSet.has(b) ? _a0 : _a0 * 0.10;
     c.fillStyle = bandsFill[b];
     c.beginPath();
+    var _pending = 0;   /* 1229a：分批 fill，避免多边形选区下几十万 rect 堆成一个巨型 path 后整批不画 */
     for (var k = 0; k < idx.length; k++) {
       var i = idx[k];
       var x = mx[i], y = my[i];
@@ -1058,13 +1065,14 @@ function paintCells(c, L, t, w, h, box, cw, ch, selTest, inside) {
       var py = t1 * x + t3 * y + t5;
       if (px < -cw || py < -ch || px > w + cw || py > h + ch) continue;
         c.rect(px - hw, py - hh, cw, ch);
+        if (++_pending >= 50000) { c.fill(); c.beginPath(); _pending = 0; }
     }
     c.fill();
   }
   if (_bfOn) c.globalAlpha = _a0;
 }
 
-function drawGrid(c, L, t, w, h, box) {
+function drawGrid(c, L, t, w, h, box, frameSel, frameSelTest) {
   var mx = L.mx, my = L.my;
   var t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3], t4 = t[4], t5 = t[5];
   var b0 = box[0], b1 = box[1], b2 = box[2], b3 = box[3];
@@ -1081,15 +1089,20 @@ function drawGrid(c, L, t, w, h, box) {
      时按屏幕网格聚合绘制；放大到格子清晰时自动恢复全细节绘制。
      缩放动画中点很多时也聚合，保证动画不卡。
      有选区时保持逐点绘制，以保留选区压暗效果 */
-  var agg = !currentSel() && ((cw < 2 && ch < 2) || (STATE.navigating && L.total > 80000));
+  var _selNow = (arguments.length >= 7) ? frameSel : currentSel();
+  /* 1229a：格子不足 2px 时选区内也走屏幕聚合（判定仍逐点走 selTest，只是不再
+     把几十万亚像素格子逐个塞进 Canvas path）；导航降级仍只在无选区时用 */
+  var agg = (cw < 2 && ch < 2) || (!_selNow && STATE.navigating && L.total > 80000);
   if (global.__viewer) global.__viewer.lastCell = { cw: cw, ch: ch, agg: agg };
 
   /* 半透明叠加：让底图透出来，便于对照地物（30% 透明 = 不透明度 0.7） */
   var alpha0 = c.globalAlpha;
   var gAlpha = GRID_ALPHA * (L.opacity == null ? 1 : L.opacity);
 
+  var st = (arguments.length >= 7)
+    ? (_selNow ? (frameSelTest || makeSelTest(_selNow)) : null)
+    : makeSelTest(_selNow);
   if (!agg) {
-    var st = makeSelTest(currentSel());
     if (st) {
       /* 有选区时：只画选区内，选区外不画 */
       c.globalAlpha = gAlpha;
@@ -1111,7 +1124,10 @@ function drawGrid(c, L, t, w, h, box) {
   buf.fill(-1, 0, need);
 
   var nb = L.bandCount;
+  var _aggBf0 = STATE.bandFilter;
+  var _aggBfOn0 = !!(_aggBf0 && _aggBf0.size);
   for (var b2i = 0; b2i < nb; b2i++) {
+    if (_aggBfOn0 && !_aggBf0.has(b2i)) continue;   /* 1229a：聚合也只留所选档 */
     var idx2 = L.buckets[b2i];
     if (!idx2.length) continue;
     /* 面板动画期间隔点采样，点数极多时也能保住帧率 */
@@ -1120,6 +1136,7 @@ function drawGrid(c, L, t, w, h, box) {
       var i2 = idx2[k2];
       var x2 = mx[i2], y2 = my[i2];
       if (x2 < b0 || x2 > b2 || y2 < b1 || y2 > b3) continue;
+      if (st && !st(x2, y2)) continue;   /* 1229a：聚合也只画选区内 */
       var px2 = t0 * x2 + t2 * y2 + t4;
       var py2 = t1 * x2 + t3 * y2 + t5;
       if (px2 < 0 || py2 < 0 || px2 >= w || py2 >= h) continue;
@@ -1136,13 +1153,10 @@ function drawGrid(c, L, t, w, h, box) {
   }
   c.globalAlpha = gAlpha;
   var aggFill = gridFill(L);
-  /* 图例点选过滤与 paintCells 同口径：非目标档降到 10% 不透明度（可多选） */
-  var _aggBf = STATE.bandFilter;
-  var _aggBfOn = !!(_aggBf && _aggBf.size);
+  /* 1229a：非所选档已在聚合建桶时跳过，这里只画所选档（完全隐藏，不压暗） */
   for (var b4 = 0; b4 < nb; b4++) {
     var arr = byBand[b4];
     if (!arr.length) continue;
-    if (_aggBfOn) c.globalAlpha = _aggBf.has(b4) ? gAlpha : gAlpha * 0.10;
     c.fillStyle = aggFill[b4];
     for (var q = 0; q < arr.length; q++) {
       var oo = arr[q];
@@ -1219,9 +1233,13 @@ function glrInit() {
       'uniform vec3 u_colors[7];\n' +
       'uniform vec4 u_sel;\n' + /* rect: minx,miny,maxx,maxy；circle: cx,cy,r,0 */
       'uniform int u_selType;\n' + /* 0 无 1 矩形 2 圆（多边形选区走 Canvas）；选区外完全不画 */
-      'uniform int u_bandMask;\n' + /* 图例多选掩码：0 不过滤；否则只突出置位档，其余压到很淡 */
+      'uniform int u_bandMask;\n' + /* 图例多选掩码：0 不过滤；否则只画置位档，其余裁掉不画（1229a） */
       'out vec4 v_color;\n' +
       'void main() {\n' +
+      '  int bk = int(a_band + 0.5);\n' +
+      '  if (u_bandMask != 0 && (u_bandMask & (1 << bk)) == 0) {\n' +
+      '    gl_Position = vec4(2.0, 2.0, 2.0, 1.0); v_color = vec4(0.0); return;\n' +
+      '  }\n' +
       '  float px = u_t0.x * a_pos.x + u_t0.z * a_pos.y + u_t1.x + a_corner.x * u_half.x;\n' +
       '  float py = u_t0.y * a_pos.x + u_t0.w * a_pos.y + u_t1.y + a_corner.y * u_half.y;\n' +
       '  gl_Position = vec4(px / (u_size.x * 0.5) - 1.0, 1.0 - py / (u_size.y * 0.5), 0.0, 1.0);\n' +
@@ -1232,8 +1250,6 @@ function glrInit() {
       '    vec2 d = a_pos - u_sel.xy;\n' +
       '    if (dot(d, d) > u_sel.z * u_sel.z) dim = 0.0;\n' +
       '  }\n' +
-      '  int bk = int(a_band + 0.5);\n' +
-      '  if (u_bandMask != 0 && (u_bandMask & (1 << bk)) == 0) dim = min(dim, 0.10);\n' +
       '  v_color = vec4(u_colors[bk], u_alpha * dim);\n' +
       '}\n';
     var fsrc =
@@ -1989,7 +2005,7 @@ function glDrawGrid(L, t, w, h, box, dpr, clear) {
   }
   gl.uniform4f(loc.u_sel, sx, sy, sz, sw);
   gl.uniform1i(loc.u_selType, st);
-  /* 图例点选过滤：只压暗不改缓冲，切换零成本（掩码位=档位号，可多选） */
+  /* 图例点选过滤：掩码裁掉非所选档（1229a 完全隐藏），不改缓冲、切换零成本（可多选） */
   var _bm = 0;
   if (STATE.bandFilter && STATE.bandFilter.size) {
     STATE.bandFilter.forEach(function (_b) { if (_b >= 0 && _b < 30) _bm |= (1 << _b); });
@@ -3537,11 +3553,11 @@ function renderLegend() {
   var mode = gridLayer ? (gridLayer.bandMode || 'rsrp') : STATE.gridColorMode;
   var gm = GRID_MODES[mode];
   title.textContent = gridLayer ? (GMODE_NAME[mode] || 'RSRP均值') : '图例';
-  /* 档位行可点：点一下突出这一档（其余压暗），再点取消；可同时选多个档。找弱覆盖点时不用再从一堆颜色里挑 */
+  /* 档位行可点：点一下只显示这一档（其余完全隐藏，1229a），再点取消；可同时选多个档 */
   var _bfSet = STATE.bandFilter;
   for (var b = 0; b < gm.bands.length; b++) {
     html += '<div class="li lgi' + lgRowCls(_bfSet.has(b), _bfSet.size) +
-      '" data-band="' + b + '" title="点击切换这一档的突出显示，可多选">' +
+      '" data-band="' + b + '" title="点击只显示这一档，可多选">' +
       '<i style="background:' + gm.fill[b] + '"></i>' +
       '<span>' + gm.bands[b].label + '</span></div>';
   }
@@ -3556,7 +3572,7 @@ function renderLegend() {
     };
   });
 
-  sub.textContent = lgSubText(STATE.bandFilter, function (_b) { return '仅突出 ' + gm.bands[_b].label; }, function (_n) { return '已选 ' + _n + ' 档'; });
+  sub.textContent = lgSubText(STATE.bandFilter, function (_b) { return '仅显示 ' + gm.bands[_b].label; }, function (_n) { return '已选 ' + _n + ' 档'; });
 }
 
 
@@ -3581,6 +3597,25 @@ function gcpLabelFocus() {
     if (L && L.kind === 'site' && L.gcpHlIdx && L.gcpHlIdx.length) return true;
   }
   return false;
+}
+/* 1229a：注记色跟随实际绘制色。把扇区/圆的 CSS 颜色（rgba()/rgb()/#hex）
+   解析成 rgb 并压暗到 72%（沿用原频段注记口径保可读性）；解析不了返回 null。 */
+function labelDimColor(css) {
+  if (!css) return null;
+  var str = String(css).trim();
+  var r = null, g = null, b = null;
+  var m = str.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (m) { r = +m[1]; g = +m[2]; b = +m[3]; }
+  else {
+    var h = str.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (h) {
+      var hex = h[1];
+      if (hex.length === 3) hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+      r = parseInt(hex.slice(0, 2), 16); g = parseInt(hex.slice(2, 4), 16); b = parseInt(hex.slice(4, 6), 16);
+    }
+  }
+  if (r == null || !isFinite(r) || !isFinite(g) || !isFinite(b)) return null;
+  return 'rgb(' + Math.round(r * 0.72) + ',' + Math.round(g * 0.72) + ',' + Math.round(b * 0.72) + ')';
 }
 function drawLabels() {
   var cv = document.getElementById('labelCanvas');
@@ -3724,7 +3759,7 @@ function drawLabels() {
         ctx.strokeStyle = 'rgba(255,255,255,0.9)';
         ctx.lineWidth = 2.5;
         ctx.strokeText(vnm, vpx[0], vpx[1]);
-        ctx.fillStyle = '#8e44ad';
+        ctx.fillStyle = L.strokeColor || '#c86bff';   /* 1229a：场景名跟边界边框色（未设时与边框默认色一致） */
         ctx.fillText(vnm, vpx[0], vpx[1]);
         ctx.font = '11px -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif';
         drawn++;
@@ -3765,6 +3800,11 @@ function drawLabels() {
     var _sarr = (L.ds.str && L.ds.str[nameCol]) ? L.ds.str[nameCol] : null;
     /* 频段模式：注记锚点/颜色按每行频段走（与绘制同口径） */
     var _bandKeysL = (siteUseBand(L) && L.bandCol && typeof buildBandInfo === 'function') ? buildBandInfo(L) : null;
+    /* 1229a：注记色按行所属 colorGroup 的实际扇区/圆色取（单色/频段/分类/分级/室分全覆盖），
+       每层先把各组颜色压暗算好，行循环只查 _grpOf，不逐条重算分组 */
+    var _lbGroupColors = (L.colorGroups || []).map(function (g) { return labelDimColor(g && g.color); });
+    var _lbFallback = labelDimColor(L.singleColor ||
+      (L.rat === '5G' ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)'));
     for (var i = 0; i < n && drawn < LABEL_MAX; i++) {
       if (_focusSet && !_focusSet[i]) continue;
       if (!_focusSet && _csIdx >= 0 && L.cityIdx && L.cityIdx[i] !== _csIdx) continue;
@@ -3817,19 +3857,31 @@ function drawLabels() {
       var _nbx = falign === 'left' ? fpx : (falign === 'right' ? fpx - tw2 : fpx - tw2 / 2);
       placedAdd([_nbx, fpy - 8, tw2, 16, L.rat]);
       ctx.textAlign = falign;
-      // 4G 柔和红，5G 柔和蓝
-      var is5g = L.rat === '5G';
       ctx.lineWidth = 2.2;
       ctx.strokeStyle = 'rgba(255,255,255,.95)';
       ctx.lineJoin = 'round';
       ctx.strokeText(nm, fpx, fpy);
-      var _colL = (_ovL && _ovL.c) ? _ovL.c : (_bstL ? _bstL.c : null);
-      if (!_isIndoor && _colL) {
-        var _rgbL = _colL.split(',');
-        ctx.fillStyle = 'rgb(' + Math.round(_rgbL[0] * 0.72) + ',' + Math.round(_rgbL[1] * 0.72) + ',' + Math.round(_rgbL[2] * 0.72) + ')';
-      } else {
-        ctx.fillStyle = is5g ? '#2471a3' : '#b03a2e';
+      /* 1229a：跟该行扇区/圆的实际颜色（colorGroups 已含单色自定义/频段覆写/
+         按字段分类/分级/室分圆色）；被筛选掉的行不在任何分组（_grpOf 默认为 0），
+         二分核对成员身份后才用组色，聚焦行被筛掉时回退频段色/单色/制式色 */
+      var _fillL = null;
+      var _gIdxL = (L._grpOf && L.colorGroups) ? L._grpOf[i] : -1;
+      var _grpL = (_gIdxL >= 0 && L.colorGroups) ? L.colorGroups[_gIdxL] : null;
+      if (_grpL && _grpL.idx) {
+        var _lo = 0, _hi = _grpL.idx.length - 1, _inGrp = false;
+        while (_lo <= _hi) {
+          var _mid = (_lo + _hi) >> 1;
+          if (_grpL.idx[_mid] === i) { _inGrp = true; break; }
+          if (_grpL.idx[_mid] < i) _lo = _mid + 1; else _hi = _mid - 1;
+        }
+        if (_inGrp) _fillL = _lbGroupColors[_gIdxL];
       }
+      if (!_fillL) {
+        var _colL = (_ovL && _ovL.c) ? _ovL.c : (_bstL ? _bstL.c : null);
+        _fillL = (_colL && labelDimColor('rgb(' + _colL + ')')) || _lbFallback ||
+          (L.rat === '5G' ? '#2471a3' : '#b03a2e');
+      }
+      ctx.fillStyle = _fillL;
       ctx.fillText(nm, fpx, fpy);
       drawn++;
     }
