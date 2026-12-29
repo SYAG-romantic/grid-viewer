@@ -3947,17 +3947,20 @@ function statTableHtml() {
   if (s.sinrMean !== null) {
     h += '<tr><td class="k" title="' + _mwTip + '">SINR 均值</td><td class="num">' + s.sinrMean.toFixed(2) + ' dB</td></tr>';
   }
+  /* 1229e：多栅格层时覆盖率 4G/5G 两行独立成行（flex 两端对齐），不再撑宽主表格列；
+     标签/数值/格式一字不动，单图层覆盖率单行仍在表内 */
+  var _covRows = '';
   if (s.weakByRat && s.weakByRat['4G'] && s.weakByRat['5G']) {
     var wl4 = weakLabel(s.weakByRat['4G'], '4G');
-    h += '<tr><td class="k">' + wl4.name + '（4G）</td><td class="num" title="' + wl4.tip + '">' + wl4.ratio + '</td></tr>';
+    _covRows += '<div class="cov-row"><span class="k">' + wl4.name + '（4G）</span><span class="num" title="' + wl4.tip + '">' + wl4.ratio + '</span></div>';
     var wl5 = weakLabel(s.weakByRat['5G'], '5G');
-    h += '<tr><td class="k">' + wl5.name + '（5G）</td><td class="num" title="' + wl5.tip + '">' + wl5.ratio + '</td></tr>';
+    _covRows += '<div class="cov-row"><span class="k">' + wl5.name + '（5G）</span><span class="num" title="' + wl5.tip + '">' + wl5.ratio + '</span></div>';
   } else if (s.weak) {
     var wlabel = weakLabel(s.weak, s.rat);
     h += '<tr><td class="k">' + wlabel.name + '</td><td class="num" title="' +
       wlabel.tip + '">' + wlabel.ratio + '</td></tr>';
   }
-  h += '</table>';
+  h += '</table>' + _covRows;
   if (!s.total) return h + '<div class="k" style="margin-top:6px">该区域内没有栅格点。</div>' + _circEd;
   var _modeName = s.bandMode === 'sinr' ? 'SINR' : (s.bandMode === 'cov' ? '覆盖率' : 'RSRP');
   h += '<div class="k" style="margin:7px 0 3px;font-weight:700">' + _modeName + ' 档位分布</div><table class="dist">';
@@ -5508,7 +5511,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1229d';
+    var workerUrl = 'worker.js?v=1229e';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
