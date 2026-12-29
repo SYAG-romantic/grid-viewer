@@ -176,6 +176,10 @@ function coordsOf(data) {
   var c = COORD_CACHE[key];
   if (c) return c;
   if (!data.mx) return null;                /* 主线程以为有缓存但实际没有：让调用方重发 */
+  /* 1229b C3：同图层同类坐标只留最新版本——切底图每次 bump _coordVer 整包重发，
+     旧版本不淘汰的话千万点约 120MB/版永久留存，久开内存持续涨 */
+  var _pfx = key.slice(0, key.lastIndexOf('|') + 1);
+  for (var _k in COORD_CACHE) { if (_k !== key && _k.indexOf(_pfx) === 0) delete COORD_CACHE[_k]; }
   c = { mx: data.mx, my: data.my, n: data.n || 0, azArr: data.azArr || null, cityIdx: data.cityIdx || null };
   COORD_CACHE[key] = c;
   return c;
