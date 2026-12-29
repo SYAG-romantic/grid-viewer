@@ -5736,7 +5736,7 @@ function getSiteWorker() {
   if (siteWorker) return siteWorker;
   try {
     // Worker 与主脚本同目录：rebuild 版固定为 worker.js
-    var workerUrl = 'worker.js?v=1229f';
+    var workerUrl = 'worker.js?v=1229g';
 
     siteWorker = new Worker(workerUrl);
     workerHasCoord = {};   /* 新 Worker 实例缓存是空的：旧标记作废，首次重建自动整包发送 */
