@@ -152,6 +152,10 @@ function applyCityToAllLayers() {
 
 function applyToolbarCity() {
   if (typeof ST !== 'undefined') ST.gen = (ST.gen || 0) + 1;   /* 1229b C2：计算中切地市作废在途统计导出 */
+  /* 1229f B16：切地市后旧弹窗/场景列表是上一地市的瞬时 UI，清掉免得点旧项选中已不在当前地市的场景 */
+  try { hidePopup(); } catch (e) {}
+  var _sl16 = document.getElementById('stList');
+  if (_sl16) _sl16.style.display = 'none';
   var v = STATE.cityFilter || '*';
   applyCityToAllLayers();
   if (v && v !== '*') zoomToCity();
@@ -177,7 +181,7 @@ function zoomToCity() {
     var cs = (L.citySel !== undefined && L.citySel !== '*' && L.citySel !== 'none') ? parseInt(L.citySel, 10) : -1;
     if (cs < 0) continue;
     if (!L._cityBounds) L._cityBounds = {};
-    var b = L._cityBounds[cs];
+    var b = L._cityBounds[cs + '|' + (L._coordVer || 0)];   /* 1229f C10：切底图重投影后旧帧范围作废 */
     if (!b) {
       var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
       var mx = L.mx, my = L.my, cidx = L.cityIdx, n = L.ds.n;
@@ -190,7 +194,7 @@ function zoomToCity() {
       }
       if (!isFinite(bx0)) continue;
       b = [bx0, by0, bx1, by1];
-      L._cityBounds[cs] = b;
+      L._cityBounds[cs + '|' + (L._coordVer || 0)] = b;
     }
     found = true;
     if (b[0] < x0) x0 = b[0]; if (b[2] > x1) x1 = b[2];
@@ -232,7 +236,7 @@ function zoomToAll() {
     /* 全疆：不过滤城市，直接算全部点范围（无城市列的图层也参与） */
     var cs = -1;
     if (!L._cityBounds) L._cityBounds = {};
-    var b = L._cityBounds[cs];
+    var b = L._cityBounds[cs + '|' + (L._coordVer || 0)];   /* 1229f C10：切底图重投影后旧帧范围作废 */
     if (!b) {
       var bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
       var mx = L.mx, my = L.my, n = L.ds.n;
@@ -244,7 +248,7 @@ function zoomToAll() {
       }
       if (!isFinite(bx0)) continue;
       b = [bx0, by0, bx1, by1];
-      L._cityBounds[cs] = b;
+      L._cityBounds[cs + '|' + (L._coordVer || 0)] = b;
     }
     found = true;
     if (b[0] < x0) x0 = b[0]; if (b[2] > x1) x1 = b[2];
@@ -610,7 +614,13 @@ function rebuildBase() {
   var id = normBaseId(STATE.base);
   var def = baseDef(id);
   /* 没配天地图密钥时天地图项不可用，自动退回高德 */
-  if (def.needKey && !STATE.tk) { id = 'amapImg'; STATE.base = id; def = baseDef(id); }
+  var _fbCrsChanged = false;
+  if (def.needKey && !STATE.tk) {
+    id = 'amapImg'; STATE.base = id; def = baseDef(id);
+    /* 1229f C8：回退到高德（GCJ-02）必须同步坐标系——恢复存档是天地图底图但密钥已删时，
+       crsMode 还停在 0，图层按 WGS84 投影压在高德底图上偏两三百米 */
+    if (STATE.crsMode !== 1) { STATE.crsMode = 1; _fbCrsChanged = true; }
+  }
   if (id === 'none') { scheduleDraw(); return; }
 
   baseSource = makeTileSource(id, STATE.tk);
@@ -633,6 +643,15 @@ function rebuildBase() {
     map.addLayer(anoLay);
   }
   scheduleDraw();
+  /* 1229f C8：坐标系被回退改掉时与 applyBase 同口径重投影（标记/选区/测量/图层） */
+  if (_fbCrsChanged) {
+    try { syncBaseDropdown(); } catch (e) {}
+    if (typeof reprojectUserMarkers === 'function') reprojectUserMarkers(false);
+    if (typeof reprojectSelections === 'function') reprojectSelections(false);
+    if (typeof reprojectMeasurements === 'function') reprojectMeasurements(false);
+    if (typeof ST !== 'undefined') ST.gen = (ST.gen || 0) + 1;
+    if (layers.length && typeof reprojectAll === 'function') reprojectAll();
+  }
 }
 
 /* 底图下拉按「是否配了天地图密钥」动态生成 */
@@ -815,7 +834,7 @@ function drawAll() {
   var siteGlUsed = false;
   /* 1229a：多边形选区判定掩膜每帧只建一次，多栅格层共用（此前每层 drawGrid
      各建一遍，手绘顶点多时重复扫描线填充，是多层同开时变慢/像没画的原因之一） */
-  var _frameSel = (typeof currentSel === 'function') ? currentSel() : null;
+  var _frameSel = (typeof currentSelDraw === 'function') ? currentSelDraw() : ((typeof currentSel === 'function') ? currentSel() : null);   /* 1229f C9：矩形/圆形拖拽中实时压暗 */
   var _frameSelTest = (_frameSel && _frameSel.type === 'poly' && typeof makeSelTest === 'function')
     ? makeSelTest(_frameSel) : null;
   for (var i = 0; i < layers.length; i++) {
@@ -861,8 +880,23 @@ function drawAll() {
 function drawHlCell(c, t, w, h) {
   var hl = STATE.hlCell;
   var L = hl.L, i = hl.i;
-  if (!L || !L.ok) { STATE.hlCell = null; return; }
+  if (!L || !L.ok || layers.indexOf(L) < 0) { STATE.hlCell = null; return; }
+  if (!L.visible) return;   /* 1229f B1：关层/切制式后圈不悬空，状态保留、重开自动回来 */
   strokeSiteHl(c, L, i, t, w, h);
+}
+
+/* 1229f B1/B2：工参行当前是否画在图上（显隐+地市+筛选+图例分组，与拾取 consider 同口径）。
+   联动圈/选择圈绘制前逐行判，状态本身不清，条件恢复后圈自动回来。 */
+function siteRowShown(L, i) {
+  if (!L || !L.ok || !L.visible) return false;
+  if (L.citySel === 'none') return false;
+  if (L.citySel !== undefined && L.citySel !== '*' && L.cityIdx && L.cityIdx[i] !== parseInt(L.citySel, 10)) return false;
+  if (L.rowPass && !L.rowPass[i]) return false;
+  if (STATE.siteGroupFilter && STATE.siteGroupFilter.size && L.colorGroups && L._grpOf) {
+    var _g = L.colorGroups[L._grpOf[i]];
+    if (!_g || !STATE.siteGroupFilter.has(_g.key)) return false;
+  }
+  return true;
 }
 
 /* 工参单要素高亮圈：扇区边框（室分画圆），搜索高亮与选择页共用同一画法 */
@@ -945,8 +979,11 @@ function drawSelRings(c, t, w, h, box) {
       c.strokeStyle = '#c0392b';
       c.lineWidth = 4;
       c.beginPath();
+      var _bfOn2 = !!(STATE.bandFilter && STATE.bandFilter.size && (!STATE.bandFilterMode || (L.bandMode || 'rsrp') === STATE.bandFilterMode));   /* 1229f B2 */
       for (var k = 0; k < idx.length; k++) {
         if (_csIdx >= 0 && L.cityIdx && L.cityIdx[idx[k]] !== _csIdx) continue;
+        if (L.rowPass && !L.rowPass[idx[k]]) continue;   /* 1229f B2：被筛选掉的行不画圈 */
+        if (_bfOn2 && typeof gridRowBand === 'function' && !STATE.bandFilter.has(gridRowBand(L, idx[k], L.bandMode || 'rsrp'))) continue;   /* 1229f B2：非所选档不画圈 */
         var x = L.mx[idx[k]], y = L.my[idx[k]];
         if (!isFinite(x) || !isFinite(y)) continue;
         var px = t[0] * x + t[2] * y + t[4];
@@ -957,7 +994,7 @@ function drawSelRings(c, t, w, h, box) {
       c.stroke();
     } else if (L.kind === 'site') {
       for (var k2 = 0; k2 < idx.length; k2++) {
-        if (_csIdx >= 0 && L.cityIdx && L.cityIdx[idx[k2]] !== _csIdx) continue;
+        if (!siteRowShown(L, idx[k2])) continue;   /* 1229f B2：地市/筛选/图例分组过滤掉的行不画圈 */
         strokeSiteHl(c, L, idx[k2], t, w, h);
       }
     }
@@ -966,16 +1003,20 @@ function drawSelRings(c, t, w, h, box) {
 
 
 /* 栅格模块联动工参的高亮圈（1107j）：每个匹配到的工参行画一个搜索同款圈。
-   与选择页 drawSelRings 同画法（strokeSiteHl，深红 4px），但不看图层勾选/地市筛选，
+   与选择页 drawSelRings 同画法（strokeSiteHl，深红 4px）；
+   1229f B1：绘制认图层勾选/地市/筛选/图例分组（状态保留，重开自动回来，与 1228a cellSel 口径一致），
    状态存在各工参层的 L.gcpHlIdx 里，与搜索 STATE.hlCell、选择 L.selIdx 分开。 */
 function drawGcpHl(c, t, w, h, box) {
   for (var li = 0; li < layers.length; li++) {
     var L = layers[li];
-    if (!L || !L.ok || L.kind !== 'site') continue;
+    if (!L || !L.ok || L.kind !== 'site' || !L.visible) continue;
     var idx = L.gcpHlIdx;
     if (!idx || !idx.length) continue;
     if (!L.mx || !L.my) continue;   /* 未投影时无内容可画，下一帧补画 */
-    for (var k = 0; k < idx.length; k++) strokeSiteHl(c, L, idx[k], t, w, h);
+    for (var k = 0; k < idx.length; k++) {
+      if (!siteRowShown(L, idx[k])) continue;
+      strokeSiteHl(c, L, idx[k], t, w, h);
+    }
   }
 }
 
@@ -1076,6 +1117,7 @@ function paintCells(c, L, t, w, h, box, cw, ch, selTest, inside) {
 }
 
 function drawGrid(c, L, t, w, h, box, frameSel, frameSelTest) {
+  if (!L.mx || !L.my || !L.buckets) return;   /* 1229f C5：恢复窗口未投影/未分桶不画 */
   var mx = L.mx, my = L.my;
   var t0 = t[0], t1 = t[1], t2 = t[2], t3 = t[3], t4 = t[4], t5 = t[5];
   var b0 = box[0], b1 = box[1], b2 = box[2], b3 = box[3];
@@ -1092,7 +1134,7 @@ function drawGrid(c, L, t, w, h, box, frameSel, frameSelTest) {
      时按屏幕网格聚合绘制；放大到格子清晰时自动恢复全细节绘制。
      缩放动画中点很多时也聚合，保证动画不卡。
      有选区时保持逐点绘制，以保留选区压暗效果 */
-  var _selNow = (arguments.length >= 7) ? frameSel : currentSel();
+  var _selNow = (arguments.length >= 7) ? frameSel : ((typeof currentSelDraw === 'function') ? currentSelDraw() : currentSel());   /* 1229f C9 */
   /* 1229a：格子不足 2px 时选区内也走屏幕聚合（判定仍逐点走 selTest，只是不再
      把几十万亚像素格子逐个塞进 Canvas path）；导航降级仍只在无选区时用 */
   var agg = (cw < 2 && ch < 2) || (!_selNow && STATE.navigating && L.total > 80000);
@@ -1364,6 +1406,7 @@ function buildGridGL(L) {
 
 /* buildGridGL 的 Worker 异步版：数组构建放 Worker，主线程只做 GPU 上传 */
 async function buildGridGLAsync(L) {
+  var _gen = (L._glGen = (L._glGen || 0) + 1);   /* 1229f C11：代次守卫，删层/重建后旧 Worker 结果作废 */
   var _w = getSiteWorker();
   if (_w && L.buckets && L.mx && L.my) {
     try {
@@ -1384,6 +1427,9 @@ async function buildGridGLAsync(L) {
         }
       }
       if (_res && !_res.error && _res.count > 0) {
+        /* 1229f C11：await 期间图层被删/坐标系已变，旧结果不许装回（删层后缓冲复活、旧帧点压新底图） */
+        if (layers.indexOf(L) < 0 || L._glGen !== _gen) return;
+        if (_wk !== 'g|' + L.id + '|' + (L._coordVer || 0)) return;
         if (!glrInit()) return;
         var gl = GLR.gl;
         /* 先建新缓冲，再删旧的，避免中间黑屏 */
@@ -1407,8 +1453,8 @@ async function buildGridGLAsync(L) {
       console.warn('Worker buildGridGL 失败，回退主线程', e3);
     }
   }
-  /* 回退主线程同步版 */
-  buildGridGL(L);
+  /* 回退主线程同步版（1229f C11：图层已删就不再建） */
+  if (layers.indexOf(L) >= 0 && L._glGen === _gen) buildGridGL(L);
 }
 
 /* 每帧清空一次 WebGL 画布（含按需重设尺寸）。
@@ -1966,7 +2012,7 @@ function glDrawSites(L, t, w, h, box, dpr) {
 function glDrawGrid(L, t, w, h, box, dpr, clear) {
   if (!L.glOk) return false;
   /* 多边形选区 WebGL 不支持压暗，走 Canvas（Canvas 的 makeSelTest 支持多边形） */
-  var _sel = (typeof currentSel === 'function') ? currentSel() : null;
+  var _sel = (typeof currentSelDraw === 'function') ? currentSelDraw() : ((typeof currentSel === 'function') ? currentSel() : null);   /* 1229f C9 */
   if (_sel && _sel.type === 'poly') return false;
   /* 多栅格层共存时只清一次屏，否则后画的层会擦掉先画的层 */
   if (clear && !glClearFrame(w, h, dpr)) return false;
@@ -2004,7 +2050,7 @@ function glDrawGrid(L, t, w, h, box, dpr, clear) {
   gl.uniform1f(loc.u_alpha, GRID_ALPHA * (L.opacity == null ? 1 : L.opacity));
   gl.uniform3fv(loc.u_colors, gridBandRgb(L));
   /* 选区压暗：矩形/圆形在着色器里判，拖拽选区零重建成本；多边形选区不支持压暗 */
-  var sel = currentSel(), st = 0, sx = 0, sy = 0, sz = 0, sw = 0;
+  var sel = (typeof currentSelDraw === 'function') ? currentSelDraw() : currentSel(), st = 0, sx = 0, sy = 0, sz = 0, sw = 0;   /* 1229f C9 */
   /* 选区判交在着色器里用实例坐标做，实例坐标已减参考点，选区同步偏移 */
   var rX2 = L.glRefX || 0, rY2 = L.glRefY || 0;
   if (sel && sel.type === 'rect' && sel.b) {
@@ -2349,6 +2395,7 @@ function drawVectorHighlight(c, L, t, box) {
     c.beginPath();
     for (var si = 0; si < selPgs.length; si++) {
       var spg = selPgs[si];
+      if (spg._pass === false) continue;   /* 1229f B2：被筛选掉的场景不画选择圈 */
       if (_vcSel2.on && !_vcSel2.match(spg.props || {})) continue;
       var sbb = spg._bbox;
       if (sbb && (sbb[2] < w0 || sbb[0] > w2 || sbb[3] < w1 || sbb[1] > w3)) continue;
@@ -2748,10 +2795,10 @@ function showMultiSectorPopup(L, rows, pixel) {
     }
     html += '</table></div>';
   }
-  document.getElementById('popTitle').textContent = title;
+  var _pt = document.getElementById('popTitle'); _pt.textContent = title; _pt.title = title;   /* 1229f A4 */
   document.getElementById('popTable').innerHTML = html;
   var subEl = document.getElementById('popSub');
-  if (subEl) subEl.textContent = L.name;
+  if (subEl) { subEl.textContent = L.name; subEl.title = L.name; }
   var _pf = document.getElementById('popFoot'); if (_pf) _pf.innerHTML = '';
   var el = document.getElementById('popup');
   el.style.maxWidth = 'min(860px,92vw)';
@@ -2854,10 +2901,10 @@ function showVectorPopup(L, pg, pixel) {
     html += '<tr><td>' + esc(k2) + '</td><td>' + esc(v2) + '</td></tr>';
   }
   if (!html) html = '<tr><td colspan="2">无属性</td></tr>';
-  document.getElementById('popTitle').textContent = title;
+  var _pt = document.getElementById('popTitle'); _pt.textContent = title; _pt.title = title;   /* 1229f A4 */
   document.getElementById('popTable').innerHTML = html;
   var subEl = document.getElementById('popSub');
-  if (subEl) subEl.textContent = L.name;
+  if (subEl) { subEl.textContent = L.name; subEl.title = L.name; }
   var el = document.getElementById('popup');
   el.style.maxWidth = '';
   el.classList.add('show');
@@ -2875,6 +2922,7 @@ function showVectorPopup(L, pg, pixel) {
 }
 
 function showPopup(L, i, pixel) {
+  STATE._popLayer = L;   /* 1229f B16：记弹窗归属，删该层时一并关弹窗 */
   var ds = L.ds;
   var cells = ds.cells(i);
   var title = ds.name;
@@ -2934,13 +2982,13 @@ function showPopup(L, i, pixel) {
     html += '<tr><td>' + esc(ds.columns[c]) + '</td><td class="' +
       (isHl ? 'hl' : '') + '">' + esc(v) + extra + '</td></tr>';
   }
-  document.getElementById('popTitle').textContent = title;
+  var _pt = document.getElementById('popTitle'); _pt.textContent = title; _pt.title = title;   /* 1229f A4 */
   document.getElementById('popTable').innerHTML = html;
 
   var lon = ds.num[L.lonCol] ? ds.num[L.lonCol][i] : NaN;
   var lat = ds.num[L.latCol] ? ds.num[L.latCol][i] : NaN;
   var subEl = document.getElementById('popSub');
-  if (subEl) subEl.textContent = L.name;
+  if (subEl) { subEl.textContent = L.name; subEl.title = L.name; }
   /* 底部经纬度已去掉，表格内已有 */
 
   var el = document.getElementById('popup');
@@ -2984,7 +3032,7 @@ function esc(s) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[m];
   });
 }
-function hidePopup() { document.getElementById('popup').classList.remove('show'); }
+function hidePopup() { STATE._popLayer = null; document.getElementById('popup').classList.remove('show'); }   /* 1229f B16 */
 
 /* ============================ 11. 图例 / 统计 ============================ */
 
@@ -3359,6 +3407,7 @@ function bindSiteLegendClick(body) {
       /* 过滤由着色器按 a_grp 裁，改 uniform 即可，不重建缓冲 */
       scheduleDraw();
       scheduleLabels();
+      if (typeof saveViewState === 'function') saveViewState();   /* 1229f B15：分组过滤持久化 */
     };
   });
 }
@@ -3434,7 +3483,7 @@ function renderLegend() {
       if (!indoorColor) indoorColor = (L.rat === '5G') ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)';
       var _onI = lgRowCls(STATE.siteGroupFilter.has('indoor'), STATE.siteGroupFilter.size);
       bhtml += '<div class="li lgi' + _onI + '" data-g="indoor" title="点击切换室分的显示，可多选">' +
-        '<i style="background:' + indoorColor + ';border-radius:50%"></i><span>室分（圆点）</span></div>';
+        '<i style="background:' + indoorColor + ';border-radius:50%"></i><span class="lg-name">室分（圆点）</span></div>';
       body.innerHTML = bhtml;
       bindSiteLegendClick(body);
       sub.textContent = lgSubText(STATE.siteGroupFilter, function (_k) { return '仅显示 ' + (_k === 'indoor' ? '室分' : _k); }, function (_n) { return '已选 ' + _n + ' 组'; }) + lgFilterNote('site');
@@ -3471,15 +3520,15 @@ function renderLegend() {
         var lo = fb(L.gradeBreaks.edges[gi2]), hi = fb(L.gradeBreaks.edges[gi2 + 1]);
         var range = (gi2 === nG - 1) ? ('[' + lo + ', ' + hi + ']') : ('[' + lo + ', ' + hi + ')');
         var _onG = lgRowCls(STATE.siteGroupFilter.has('g' + gi2), STATE.siteGroupFilter.size);
-        ghtml += '<div class="li lgi' + _onG + '" data-g="g' + gi2 + '" title="点击切换该档的显示，可多选">' +
-          '<i style="background:' + gcol + ';border-radius:0"></i><span>' + range +
-          '（' + gcnt.toLocaleString() + ' 个）</span></div>';
+        ghtml += '<div class="li lgi' + _onG + '" data-g="g' + gi2 + '" title="' + esc(range + '（' + gcnt.toLocaleString() + ' 个）') + ' · 点击切换该档的显示，可多选">' +
+          '<i style="background:' + gcol + ';border-radius:0"></i><span class="lg-name">' + range +
+          '</span><span class="lg-cnt">（' + gcnt.toLocaleString() + ' 个）</span></div>';
       }
       for (var ge = 0; ge < (L.colorGroups || []).length; ge++) {
         if (L.colorGroups[ge].key === '（空）') {
           var _onE = lgRowCls(STATE.siteGroupFilter.has('（空）'), STATE.siteGroupFilter.size);
-          ghtml += '<div class="li lgi' + _onE + '" data-g="（空）" title="点击切换空值的显示，可多选">' +
-            '<i style="background:rgba(127,127,127,0.55);border-radius:0"></i><span>空值（' +
+          ghtml += '<div class="li lgi' + _onE + '" data-g="（空）" title="空值（' + _grpCnt(L.colorGroups[ge]).toLocaleString() + ' 个）· 点击切换空值的显示，可多选">' +
+            '<i style="background:rgba(127,127,127,0.55);border-radius:0"></i><span class="lg-name">空值</span><span class="lg-cnt">（' +
             _grpCnt(L.colorGroups[ge]).toLocaleString() + ' 个）</span></div>';
           break;
         }
@@ -3487,10 +3536,11 @@ function renderLegend() {
       if (!indoorG) indoorG = (L.rat === '5G') ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)';
       var _onIG = lgRowCls(STATE.siteGroupFilter.has('indoor'), STATE.siteGroupFilter.size);
       ghtml += '<div class="li lgi' + _onIG + '" data-g="indoor" title="点击切换室分的显示，可多选">' +
-        '<i style="background:' + indoorG + ';border-radius:50%"></i><span>室分（圆点）</span></div>';
+        '<i style="background:' + indoorG + ';border-radius:50%"></i><span class="lg-name">室分（圆点）</span></div>';
       body.innerHTML = ghtml;
       bindSiteLegendClick(body);
       sub.textContent = (L.gradeField ? ('按 ' + L.gradeField + ' 分级') : '') + lgFilterNote('site');
+      sub.title = sub.textContent;   /* 1229f A5 */
       return;
     }
     /* 工参图层：按字段分类模式下图例跟随分类（每类一行：色 + 取值 + 数量），点行可过滤该类 */
@@ -3519,9 +3569,9 @@ function renderLegend() {
       for (var fi2 = 0; fi2 < fShown.length; fi2++) {
         var fv = fShown[fi2];
         var _onF = lgRowCls(STATE.siteGroupFilter.has(fv.key), STATE.siteGroupFilter.size);
-        fhtml += '<div class="li lgi' + _onF + '" data-g="' + esc(String(fv.key)) + '" title="点击切换该类的显示，可多选">' +
-          '<i style="background:' + fv.color + ';border-radius:0"></i><span>' + esc(String(fv.key)) +
-          '（' + _grpCntF(fv).toLocaleString() + ' 个）</span></div>';
+        fhtml += '<div class="li lgi' + _onF + '" data-g="' + esc(String(fv.key)) + '" title="' + esc(String(fv.key) + '（' + _grpCntF(fv).toLocaleString() + ' 个）') + ' · 点击切换该类的显示，可多选">' +
+          '<i style="background:' + fv.color + ';border-radius:0"></i><span class="lg-name">' + esc(String(fv.key)) +
+          '</span><span class="lg-cnt">（' + _grpCntF(fv).toLocaleString() + ' 个）</span></div>';
       }
       if (fGroups.length > 60) {
         fhtml += '<div class="li"><span style="color:var(--fg3);font-size:11.5px">共 ' + fGroups.length + ' 类，仅显示前 60 类</span></div>';
@@ -3529,10 +3579,11 @@ function renderLegend() {
       if (!indoorF) indoorF = (L.rat === '5G') ? 'rgba(52,152,219,0.7)' : 'rgba(231,76,60,0.7)';
       var _onIF = lgRowCls(STATE.siteGroupFilter.has('indoor'), STATE.siteGroupFilter.size);
       fhtml += '<div class="li lgi' + _onIF + '" data-g="indoor" title="点击切换室分的显示，可多选">' +
-        '<i style="background:' + indoorF + ';border-radius:50%"></i><span>室分（圆点）</span></div>';
+        '<i style="background:' + indoorF + ';border-radius:50%"></i><span class="lg-name">室分（圆点）</span></div>';
       body.innerHTML = fhtml;
       bindSiteLegendClick(body);
       sub.textContent = '按 ' + L.colorField + ' 分类' + lgFilterNote('site');
+      sub.title = sub.textContent;   /* 1229f A5 */
       return;
     }
     /* 工参图层：显示制式色 + 形状说明（圆=室分，扇区=宏站） */
@@ -3557,7 +3608,7 @@ function renderLegend() {
       '<i style="background:' + ratColor + ';border-radius:0;' +
       'clip-path:polygon(50% 100%,0 0,100% 0)"></i><span>' + ratName + ' 宏站扇区</span></div>';
     html += '<div class="li lgi' + _onIR + '" data-g="indoor" title="点击切换室分的显示，可多选">' +
-      '<i style="background:' + ratColor + ';border-radius:50%"></i><span>室分（圆点）</span></div>';
+      '<i style="background:' + ratColor + ';border-radius:50%"></i><span class="lg-name">室分（圆点）</span></div>';
     body.innerHTML = html;
     bindSiteLegendClick(body);
     sub.textContent = lgSubText(STATE.siteGroupFilter, function (_k) { return '仅显示 ' + (_k === 'indoor' ? '室分' : '宏站扇区'); }, function (_n) { return '已选 ' + _n + ' 组'; }) + lgFilterNote('site');
@@ -3596,6 +3647,7 @@ function renderLegend() {
       renderLegend();
       scheduleDraw();
       if (currentSel()) applySelection();   /* 1229b B4：选区统计跟着档位过滤走 */
+      if (typeof saveViewState === 'function') saveViewState();   /* 1229f B15：档位过滤持久化 */
     };
   });
 
@@ -3624,7 +3676,8 @@ function anyLabelOn() {
 function gcpLabelFocus() {
   for (var i = 0; i < layers.length; i++) {
     var L = layers[i];
-    if (L && L.kind === 'site' && L.gcpHlIdx && L.gcpHlIdx.length) return true;
+    /* 1229f B13：匹配层已隐藏时不算聚焦，否则其余可见工参注记被整层压掉全灭 */
+    if (L && L.kind === 'site' && L.visible && L.ok && L.gcpHlIdx && L.gcpHlIdx.length) return true;
   }
   return false;
 }
@@ -3662,6 +3715,9 @@ function drawLabels() {
   /* 1107j 注记聚焦：栅格模块选了小区时，只画匹配到的工参行；
      聚焦时无视注记开关与 14 级阈值，开关关着也显示这一个。 */
   var _gcpFocus = gcpLabelFocus();
+  /* 1229f B13：搜索命中行也是注记聚焦——栅格小区模式下名字只跟搜索走，搜到了就要显名 */
+  var _hlFocus = (STATE.hlCell && STATE.hlCell.L && STATE.hlCell.L.visible && STATE.hlCell.L.ok &&
+                  STATE.hlCell.L.kind === 'site') ? STATE.hlCell : null;
   /* 1107w：有小区级栅格层（能解析出名称列）显示时，工参注记只跟搜索走——
      只画聚焦行，没搜就不画名字；无此类栅格层时注记按 labelOn 原样（浏览模式不变）。
      边界场景名与统计标注不受此规则影响。 */
@@ -3670,9 +3726,9 @@ function drawLabels() {
     var _GM = layers[_gmi];
     if (_GM && _GM.kind === 'grid' && _GM.visible && _GM.ok && typeof gcpNameCol === 'function' && gcpNameCol(_GM)) { _gridCellMode = true; break; }
   }
-  if (!map || (!anyLabelOn() && !_gcpFocus)) return;
+  if (!map || (!anyLabelOn() && !_gcpFocus && !_hlFocus)) return;
   var zoom = map.getView().getZoom();
-  if (zoom < LABEL_MIN_ZOOM && !_gcpFocus) return;
+  if (zoom < LABEL_MIN_ZOOM && !_gcpFocus && !_hlFocus) return;   /* 1229f B13：搜索聚焦与联动聚焦同口径绕过注记开关/14 级门 */
   var extent = map.getView().calculateExtent(map.getSize());
   // extent 是墨卡托坐标 [minx, miny, maxx, maxy]
   ctx.font = '11px -apple-system,"PingFang SC","Microsoft YaHei","Noto Sans SC",sans-serif';
@@ -3803,6 +3859,10 @@ function drawLabels() {
     if (_gcpFocus && L.gcpHlIdx && L.gcpHlIdx.length) {
       _focusSet = {};
       for (var _fi = 0; _fi < L.gcpHlIdx.length; _fi++) _focusSet[L.gcpHlIdx[_fi]] = 1;
+    }
+    if (_hlFocus && _hlFocus.L === L) {   /* 1229f B13：搜索命中行并入聚焦集合 */
+      if (!_focusSet) _focusSet = {};
+      _focusSet[_hlFocus.i] = 1;
     }
     /* 1107w 注记开关门：无聚焦行时整层跳过——栅格小区模式下名字只跟搜索走；
        聚焦激活时所有工参层都只画聚焦行，labelOn 一律不兜底（防另一层注记开着漏显全部名字）；
